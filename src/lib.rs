@@ -1,6 +1,7 @@
 //! RootVisuals: чёрно-белые визуалы для Horizon Android 0.7.8.
 mod config;
 mod draw;
+mod effects;
 mod menu;
 
 use config::{Config, Module};
@@ -28,8 +29,14 @@ pub struct RootVisuals {
     pub cfg: Config,
     pub menu: menu::Menu,
     screen_open: bool,
-    zooming: bool,
+    pub zooming: bool,
     attack_was_down: bool,
+    jump_was_down: bool,
+    pub effects: effects::Effects,
+    /// Расширение прицела после удара, 1..0.
+    pub swing: f32,
+    last_y: f64,
+    grounded: bool,
     use_was_down: bool,
     /// Секунды, пока виден эффект клика.
     pub click_flash: f32,
@@ -160,12 +167,21 @@ impl Mod for RootVisuals {
             self.speed = ((x - lx).hypot(z - lz) * 20.0 / ticks * 10.0).round() / 10.0;
         }
         self.last_pos = pos;
+        if let Some(p) = game::get_player() {
+            self.grounded = (p.y - self.last_y).abs() < 0.001;
+            self.last_y = p.y;
+            if self.cfg.is_on(Module::Trail) {
+                self.effects.step_to([p.x, p.y, p.z]);
+            }
+        }
         self.last_tick = tick;
     }
 
     fn frame(&mut self, seconds: f32) {
         self.session += seconds;
         self.click_flash = (self.click_flash - seconds).max(0.0);
+        self.effects.age(seconds);
+        self.swing = (self.swing - seconds * 4.0).max(0.0);
         for event in input::poll() {
             match event {
                 Event::KeyDown(name) => self.key(&name),
@@ -178,6 +194,13 @@ impl Mod for RootVisuals {
         let attack = down("key.attack");
         let use_ = down("key.use");
         let attacked = attack && !self.attack_was_down;
+        let jump = down("key.jump");
+        if jump && !self.jump_was_down && self.grounded && !self.menu.open {
+            if let Some(p) = game::get_player() {
+                self.effects.jump([p.x, p.y, p.z]);
+            }
+        }
+        self.jump_was_down = jump;
         let used = use_ && !self.use_was_down;
         self.attack_was_down = attack;
         self.use_was_down = use_;
@@ -190,6 +213,10 @@ impl Mod for RootVisuals {
                 self.click();
             }
         } else if attacked {
+            self.swing = 1.0;
+            if self.cfg.is_on(Module::Particles) {
+                self.effects.hit();
+            }
             if self.cfg.is_on(Module::HitMarker) {
                 self.click_flash = 0.15;
             }

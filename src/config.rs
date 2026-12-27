@@ -20,10 +20,13 @@ pub enum Module {
     Shake,
     Zoom,
     Minimap,
+    JumpCircle,
+    Trail,
+    Particles,
 }
 
 impl Module {
-    pub const ALL: [Module; 17] = [
+    pub const ALL: [Module; 20] = [
         Module::Watermark,
         Module::ModuleList,
         Module::Fps,
@@ -41,13 +44,17 @@ impl Module {
         Module::Shake,
         Module::Zoom,
         Module::Minimap,
+        Module::JumpCircle,
+        Module::Trail,
+        Module::Particles,
     ];
 
     /// Имя для команд.
     pub fn id(self) -> &'static str {
         [
             "watermark", "list", "fps", "coords", "direction", "speed", "time", "status", "item",
-            "block", "keys", "crosshair", "hit", "lowhp", "shake", "zoom", "minimap",
+            "block", "keys", "crosshair", "hit", "lowhp", "shake", "zoom", "minimap", "jump",
+            "trail", "particles",
         ][self as usize]
     }
 
@@ -55,7 +62,7 @@ impl Module {
         [
             "Watermark", "Module List", "FPS", "Coords", "Direction", "Speed", "Time",
             "Status HUD", "Item HUD", "Block HUD", "Keystrokes", "Crosshair", "Hit Marker",
-            "Low HP", "Hit Shake", "Zoom", "Minimap",
+            "Low HP", "Hit Shake", "Zoom", "Minimap", "Jump Circle", "Trail", "Particles",
         ][self as usize]
     }
 
@@ -104,6 +111,8 @@ pub struct Config {
     pub size: f32,
     pub gap: f32,
     pub zoom: f32,
+    /// Угол обзора из настроек игры, нужен для кольца и следа.
+    pub fov: f32,
     pub places: [Anchor; 5],
 }
 
@@ -123,6 +132,7 @@ impl Default for Config {
             size: 4.0,
             gap: 3.0,
             zoom: 4.0,
+            fov: 70.0,
             places: [
                 Anchor::TopLeft,
                 Anchor::Center,
@@ -144,17 +154,24 @@ impl Config {
 
     pub fn load() -> Config {
         let mut cfg = Config::default();
+        // Функции, появившиеся после сохранения, берут значение по умолчанию.
+        let defaults = cfg.on;
+        let mut known = 17;
         let text = storage::get("config").and_then(|v| String::from_utf8(v).ok());
         for line in text.unwrap_or_default().lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
-            if key == "on" {
+            if key == "count" {
+                known = value.parse().unwrap_or(known);
+            } else if key == "on" {
                 cfg.on = value.parse().unwrap_or(cfg.on);
             } else {
                 let _ = command(&mut cfg, &format!("{key} {value}"));
             }
         }
+        let old = (1u32 << known.min(31)) - 1;
+        cfg.on = (cfg.on & old) | (defaults & !old);
         cfg
     }
 
@@ -170,6 +187,7 @@ impl Config {
             self.gap,
             self.zoom,
         );
+        text += &format!("fov={}\ncount={}\n", self.fov, Module::ALL.len());
         for (id, place) in MOVABLE.iter().zip(self.places) {
             text += &format!("pos={id} {}\n", Anchor::IDS[place as usize]);
         }
@@ -191,7 +209,7 @@ pub fn command(cfg: &mut Config, args: &str) -> Result<String, String> {
     let value = value.trim();
     match cmd {
         "help" => {
-            return Ok("/rv | toggle <имя> | list | theme black/white | alpha 0-100 | name <текст> | cross plus/dot/square | size 1-12 | gap 0-10 | zoom 2-10 | pos <info/status/item/block/keys> <tl/tr/bl/br/c> | reset".into());
+            return Ok("/rv | toggle <имя> | list | theme black/white | alpha 0-100 | name <текст> | cross plus/dot/square | size 1-12 | gap 0-10 | zoom 2-10 | fov 30-110 | pos <info/status/item/block/keys> <tl/tr/bl/br/c> | reset".into());
         }
         "list" => {
             let names: Vec<&str> = Module::ALL.iter().map(|m| m.id()).collect();
@@ -213,6 +231,7 @@ pub fn command(cfg: &mut Config, args: &str) -> Result<String, String> {
         "size" => cfg.size = number(value, 1.0, 12.0)?,
         "gap" => cfg.gap = number(value, 0.0, 10.0)?,
         "zoom" => cfg.zoom = number(value, 2.0, 10.0)?,
+        "fov" => cfg.fov = number(value, 30.0, 110.0)?,
         "pos" => {
             let (id, place) = value.split_once(' ').ok_or("/rv pos status bl")?;
             let i = MOVABLE

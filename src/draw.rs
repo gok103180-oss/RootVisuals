@@ -94,6 +94,10 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         return c.out;
     }
 
+    let zoom = if m.zooming { cfg.zoom } else { 1.0 };
+    let fov = 2.0 * ((cfg.fov.to_radians() / 2.0).tan() / zoom).atan().to_degrees();
+    m.effects.draw(&mut c, |md| cfg.is_on(md), fov, w, h);
+
     // Текстовый блок: вотермарка и информация.
     let mut lines = Vec::new();
     if cfg.is_on(Module::Watermark) {
@@ -176,7 +180,8 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
 
     let (cx, cy) = ((w / 2.0).floor(), (h / 2.0).floor());
     if cfg.is_on(Module::Crosshair) {
-        let (s, g) = (cfg.size, cfg.gap);
+        // После удара прицел расходится и плавно сжимается.
+        let (s, g) = (cfg.size, cfg.gap + m.swing * m.swing * 4.0);
         let parts: Vec<[f32; 4]> = match cfg.cross.as_str() {
             "dot" => vec![[-1.0, -1.0, 3.0, 3.0]],
             "square" => vec![

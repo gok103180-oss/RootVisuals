@@ -36,6 +36,9 @@ const TABS: [(&str, &[Module]); 3] = [
             Module::LowHealth,
             Module::Shake,
             Module::Zoom,
+            Module::JumpCircle,
+            Module::Trail,
+            Module::Particles,
         ],
     ),
 ];
@@ -45,7 +48,7 @@ const GAP: f32 = 6.0;
 const HEADER: f32 = 22.0;
 const ROW: f32 = 16.0;
 const WIDTH: f32 = COLUMN * 3.0 + GAP * 2.0;
-const HEIGHT: f32 = HEADER + ROW * 7.0 + 6.0;
+const HEIGHT: f32 = HEADER + ROW * 8.0 + 6.0;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Hit {
