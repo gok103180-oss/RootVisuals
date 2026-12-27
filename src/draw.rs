@@ -88,6 +88,12 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
     let ink = c.ink;
     let solid = 0xFF00_0000 | ink;
 
+    // Пока открыто меню, рисуем только его.
+    if m.menu.open {
+        m.menu.draw(&mut c, cfg, w, h);
+        return c.out;
+    }
+
     // Текстовый блок: вотермарка и информация.
     let mut lines = Vec::new();
     if cfg.is_on(Module::Watermark) {
@@ -232,9 +238,6 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         }
     }
 
-    if m.menu.open {
-        m.menu.draw(&mut c, cfg, w, h);
-    }
     c.out
 }
 

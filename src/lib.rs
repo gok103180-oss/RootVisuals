@@ -4,6 +4,7 @@ mod draw;
 mod menu;
 
 use config::{Config, Module};
+use menu::Hit;
 use horizon_mod_sdk::{
     Mod, Registration, game,
     input::{self, Event},
@@ -29,6 +30,7 @@ pub struct RootVisuals {
     screen_open: bool,
     zooming: bool,
     attack_was_down: bool,
+    use_was_down: bool,
     /// Секунды, пока виден эффект клика.
     pub click_flash: f32,
     pub session: f32,
@@ -95,8 +97,27 @@ impl RootVisuals {
 
     fn set_menu(&mut self, open: bool) {
         self.menu.open = open;
+        let (w, h) = render::gui_size();
+        self.menu.reset(w, h);
         input::claim_wheel(open);
         self.shown.clear();
+    }
+
+    /// Тап кнопкой атаки или использования в меню.
+    fn click(&mut self) {
+        let (w, h) = render::gui_size();
+        match self.menu.hit(w, h) {
+            Some(Hit::Toggle(module)) => {
+                self.cfg.toggle(module);
+                self.apply();
+            }
+            Some(Hit::Theme) => {
+                self.cfg.white = !self.cfg.white;
+                self.apply();
+            }
+            Some(Hit::Close) => self.set_menu(false),
+            None => {}
+        }
     }
 
     fn key(&mut self, name: &str) {
@@ -153,8 +174,22 @@ impl Mod for RootVisuals {
                 _ => {}
             }
         }
-        let attack = input::mapping("key.attack").is_some_and(|m| m.down);
-        if attack && !self.attack_was_down {
+        let down = |name: &str| input::mapping(name).is_some_and(|m| m.down);
+        let attack = down("key.attack");
+        let use_ = down("key.use");
+        let attacked = attack && !self.attack_was_down;
+        let used = use_ && !self.use_was_down;
+        self.attack_was_down = attack;
+        self.use_was_down = use_;
+        if self.menu.open {
+            if let Some(p) = game::get_player() {
+                let (w, h) = render::gui_size();
+                self.menu.look(p.yaw, p.pitch, w, h);
+            }
+            if attacked || used {
+                self.click();
+            }
+        } else if attacked {
             if self.cfg.is_on(Module::HitMarker) {
                 self.click_flash = 0.15;
             }
@@ -162,7 +197,6 @@ impl Mod for RootVisuals {
                 render::shake(0.15, 0.15);
             }
         }
-        self.attack_was_down = attack;
 
         let shapes = draw::hud(self);
         let state = format!("{shapes:?}");
