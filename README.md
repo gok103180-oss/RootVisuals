@@ -2,8 +2,17 @@
 
 Чёрно-белые визуалы для Horizon Android 0.7.8.
 
-- Меню: правый Shift или `/rv` в чате
-- Watermark, FPS, координаты, прицел, чёрная или белая тема
+## Управление
+
+- Правый Shift: своё меню (стрелки, Enter, колесо)
+- `/rv`: меню с кнопками для тача
+- `C`: зум
+
+## Команды
+
+`/rv help`, `/rv list`, `/rv toggle <имя>`, `/rv theme black|white`, `/rv alpha 0-100`,
+`/rv name <текст>`, `/rv cross plus|dot|square`, `/rv size 1-12`, `/rv gap 0-10`,
+`/rv zoom 2-10`, `/rv pos <info|status|item|block|keys> <tl|tr|bl|br|c>`, `/rv reset`
 
 ## Сборка
 
