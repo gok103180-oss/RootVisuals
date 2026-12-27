@@ -1,0 +1,17 @@
+name: Build hmod
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev pkg-config
+      - run: rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown && rustup default stable
+      - run: cargo install --locked --git https://github.com/starling-client/starling --tag v0.7.8 cargo-horizon-mod
+      - run: cargo horizon-mod build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rootvisuals
+          path: target/horizon-mod/rootvisuals.hmod

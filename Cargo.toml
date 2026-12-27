@@ -1,0 +1,19 @@
+[package]
+name = "rootvisuals"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Тот же SDK, что и в приложении 0.7.8
+horizon-mod-sdk = { git = "https://github.com/starling-client/starling", tag = "v0.7.8" }
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+
+[workspace]
