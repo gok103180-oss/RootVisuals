@@ -2,6 +2,7 @@
 use crate::{
     RootVisuals,
     config::{Anchor, Config, Module},
+    effects::{Camera, EYE},
 };
 use horizon_mod_sdk::{
     game, input,
@@ -96,7 +97,26 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
 
     let zoom = if m.zooming { cfg.zoom } else { 1.0 };
     let fov = 2.0 * ((cfg.fov.to_radians() / 2.0).tan() / zoom).atan().to_degrees();
+    m.extra.overlay(&mut c, |md| cfg.is_on(md), w, h);
     m.effects.draw(&mut c, |md| cfg.is_on(md), fov, w, h);
+
+    if let Some(p) = &player {
+        let at = [p.x, p.y, p.z];
+        let camera = Camera::new([p.x, p.y + EYE, p.z], p.yaw, p.pitch, fov, w, h);
+        if cfg.is_on(Module::DeathPoint)
+            && let Some(death) = m.extra.death
+        {
+            m.extra.marker(&mut c, &camera, death, at, "Death");
+        }
+        if cfg.is_on(Module::Waypoint)
+            && let Some(point) = m.extra.waypoint
+        {
+            m.extra.marker(&mut c, &camera, point, at, "Point");
+        }
+        if cfg.is_on(Module::Compass) {
+            m.extra.compass(&mut c, p.yaw, w);
+        }
+    }
 
     // Текстовый блок: вотермарка и информация.
     let mut lines = Vec::new();
@@ -116,6 +136,32 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         if cfg.is_on(Module::Speed) {
             lines.push(format!("{:.1} b/s", m.speed));
         }
+    }
+    if let Some(p) = &player {
+        if cfg.is_on(Module::Chunk) {
+            lines.push(format!(
+                "Chunk {} {}",
+                (p.x / 16.0).floor(),
+                (p.z / 16.0).floor()
+            ));
+        }
+        if cfg.is_on(Module::Nether) {
+            let (name, k) = if p.dimension.ends_with("the_nether") {
+                ("Overworld", 8.0)
+            } else {
+                ("Nether", 0.125)
+            };
+            lines.push(format!("{name} {} {}", (p.x * k).floor(), (p.z * k).floor()));
+        }
+    }
+    if cfg.is_on(Module::Stats) {
+        lines.push(format!(
+            "Jumps {}  Deaths {}  {:.0}m",
+            m.extra.jumps, m.extra.deaths, m.extra.distance
+        ));
+    }
+    if cfg.is_on(Module::Combo) && m.extra.combo > 1 {
+        lines.push(format!("Combo x{}", m.extra.combo));
     }
     if cfg.is_on(Module::Time) {
         let s = m.session as u64;
@@ -237,6 +283,9 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         layout.used[Anchor::TopRight as usize] += top;
         for (name, tw) in names {
             let (x, y) = layout.place(Anchor::TopRight, tw + 8.0, 8.0);
+            if y > h - 14.0 {
+                break;
+            }
             c.fill(x, y, tw + 8.0, 11.0, c.back);
             c.fill(x + tw + 6.0, y, 2.0, 11.0, solid);
             c.text(x + 3.0, y + 2.0, name, ink);

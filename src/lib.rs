@@ -2,6 +2,7 @@
 mod config;
 mod draw;
 mod effects;
+mod extra;
 mod menu;
 
 use config::{Config, Module};
@@ -9,7 +10,7 @@ use menu::Hit;
 use horizon_mod_sdk::{
     Mod, Registration, game,
     input::{self, Event},
-    render::{self, Corner, Minimap, Zoom},
+    render::{self, Corner, FarTerrain, Minimap, Zoom},
     ui::{self, ButtonWidget, Screen, Widget},
 };
 
@@ -33,6 +34,7 @@ pub struct RootVisuals {
     attack_was_down: bool,
     jump_was_down: bool,
     pub effects: effects::Effects,
+    pub extra: extra::Extra,
     /// Расширение прицела после удара, 1..0.
     pub swing: f32,
     last_y: f64,
@@ -84,6 +86,10 @@ impl RootVisuals {
             blocks_per_pixel: 1.0,
             rotate: true,
             round: false,
+        }));
+        render::set_far_terrain(self.cfg.is_on(Module::FarTerrain).then(|| FarTerrain {
+            distance: 128,
+            reduced: true,
         }));
         if !self.cfg.is_on(Module::Zoom) {
             self.set_zoom(false);
@@ -166,10 +172,19 @@ impl Mod for RootVisuals {
             let ticks = tick.saturating_sub(self.last_tick).max(1) as f64;
             self.speed = ((x - lx).hypot(z - lz) * 20.0 / ticks * 10.0).round() / 10.0;
         }
+        let previous = self.last_pos;
         self.last_pos = pos;
         if let Some(p) = game::get_player() {
             self.grounded = (p.y - self.last_y).abs() < 0.001;
             self.last_y = p.y;
+            self.extra.health(p.health, [p.x, p.y, p.z]);
+            if let Some((lx, lz)) = self.last_pos.zip(previous).map(|(_, old)| old) {
+                let step = (p.x - lx).hypot(p.z - lz);
+                // Телепорты не считаем.
+                if step < 10.0 {
+                    self.extra.distance += step;
+                }
+            }
             if self.cfg.is_on(Module::Trail) {
                 self.effects.step_to([p.x, p.y, p.z]);
             }
@@ -181,6 +196,7 @@ impl Mod for RootVisuals {
         self.session += seconds;
         self.click_flash = (self.click_flash - seconds).max(0.0);
         self.effects.age(seconds);
+        self.extra.age(seconds);
         self.swing = (self.swing - seconds * 4.0).max(0.0);
         for event in input::poll() {
             match event {
@@ -198,6 +214,7 @@ impl Mod for RootVisuals {
         if jump && !self.jump_was_down && self.grounded && !self.menu.open {
             if let Some(p) = game::get_player() {
                 self.effects.jump([p.x, p.y, p.z]);
+                self.extra.jumps += 1;
             }
         }
         self.jump_was_down = jump;
@@ -214,6 +231,7 @@ impl Mod for RootVisuals {
             }
         } else if attacked {
             self.swing = 1.0;
+            self.extra.click();
             if self.cfg.is_on(Module::Particles) {
                 self.effects.hit();
             }
@@ -237,6 +255,18 @@ impl Mod for RootVisuals {
         if args.trim().is_empty() {
             self.open_screen();
             return Ok(None);
+        }
+        match args.trim() {
+            "wp" => {
+                let p = game::get_player().ok_or("Зайди в мир")?;
+                self.extra.waypoint = Some([p.x, p.y, p.z]);
+                return Ok(Some("Метка поставлена".into()));
+            }
+            "wp off" => {
+                self.extra.waypoint = None;
+                return Ok(Some("Метка убрана".into()));
+            }
+            _ => {}
         }
         let reply = config::command(&mut self.cfg, args)?;
         self.apply();

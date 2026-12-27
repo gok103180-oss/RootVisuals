@@ -5,7 +5,7 @@ use crate::{
 };
 use horizon_mod_sdk::render::{self, Point, QuadShape, Shape};
 
-const TABS: [(&str, &[Module]); 3] = [
+const TABS: [(&str, &[Module]); 4] = [
     (
         "HUD",
         &[
@@ -19,6 +19,18 @@ const TABS: [(&str, &[Module]); 3] = [
         ],
     ),
     (
+        "INFO",
+        &[
+            Module::Compass,
+            Module::Chunk,
+            Module::Nether,
+            Module::Stats,
+            Module::Combo,
+            Module::DeathPoint,
+            Module::Waypoint,
+        ],
+    ),
+    (
         "PLAYER",
         &[
             Module::Status,
@@ -26,6 +38,7 @@ const TABS: [(&str, &[Module]); 3] = [
             Module::Block,
             Module::Keystrokes,
             Module::Minimap,
+            Module::FarTerrain,
         ],
     ),
     (
@@ -39,6 +52,8 @@ const TABS: [(&str, &[Module]); 3] = [
             Module::JumpCircle,
             Module::Trail,
             Module::Particles,
+            Module::Damage,
+            Module::Cinema,
         ],
     ),
 ];
@@ -46,9 +61,9 @@ const TABS: [(&str, &[Module]); 3] = [
 const COLUMN: f32 = 112.0;
 const GAP: f32 = 6.0;
 const HEADER: f32 = 22.0;
-const ROW: f32 = 16.0;
-const WIDTH: f32 = COLUMN * 3.0 + GAP * 2.0;
-const HEIGHT: f32 = HEADER + ROW * 8.0 + 6.0;
+const ROW: f32 = 15.0;
+const WIDTH: f32 = COLUMN * 4.0 + GAP * 3.0;
+const HEIGHT: f32 = HEADER + ROW * 10.0 + 6.0;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Hit {

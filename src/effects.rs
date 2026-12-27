@@ -8,7 +8,7 @@ use horizon_mod_sdk::{
 const RING_LIFE: f32 = 0.7;
 const TRAIL_LIFE: f32 = 0.8;
 const PARTICLE_LIFE: f32 = 0.35;
-const EYE: f64 = 1.62;
+pub const EYE: f64 = 1.62;
 
 #[derive(Default)]
 pub struct Effects {
@@ -110,7 +110,7 @@ impl Effects {
     }
 }
 
-struct Camera {
+pub struct Camera {
     eye: [f64; 3],
     right: [f64; 3],
     up: [f64; 3],
@@ -120,7 +120,7 @@ struct Camera {
 }
 
 impl Camera {
-    fn new(eye: [f64; 3], yaw: f32, pitch: f32, fov: f32, w: f32, h: f32) -> Camera {
+    pub fn new(eye: [f64; 3], yaw: f32, pitch: f32, fov: f32, w: f32, h: f32) -> Camera {
         let (sy, cy) = f64::from(yaw).to_radians().sin_cos();
         let (sp, cp) = f64::from(pitch).to_radians().sin_cos();
         Camera {
@@ -133,7 +133,7 @@ impl Camera {
             centre: (f64::from(w) / 2.0, f64::from(h) / 2.0),
         }
     }
-    fn project(&self, point: [f64; 3]) -> Option<(f32, f32)> {
+    pub fn project(&self, point: [f64; 3]) -> Option<(f32, f32)> {
         let d = [
             point[0] - self.eye[0],
             point[1] - self.eye[1],

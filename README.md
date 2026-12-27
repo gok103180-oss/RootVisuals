@@ -12,7 +12,7 @@
 
 `/rv help`, `/rv list`, `/rv toggle <имя>`, `/rv theme black|white`, `/rv alpha 0-100`,
 `/rv name <текст>`, `/rv cross plus|dot|square`, `/rv size 1-12`, `/rv gap 0-10`,
-`/rv zoom 2-10`, `/rv fov 30-110`, `/rv pos <info|status|item|block|keys> <tl|tr|bl|br|c>`, `/rv reset`
+`/rv zoom 2-10`, `/rv wp` / `/rv wp off`, `/rv fov 30-110`, `/rv pos <info|status|item|block|keys> <tl|tr|bl|br|c>`, `/rv reset`
 
 ## Сборка
 

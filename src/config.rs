@@ -23,10 +23,20 @@ pub enum Module {
     JumpCircle,
     Trail,
     Particles,
+    Compass,
+    Chunk,
+    Nether,
+    Stats,
+    Combo,
+    DeathPoint,
+    Waypoint,
+    Damage,
+    Cinema,
+    FarTerrain,
 }
 
 impl Module {
-    pub const ALL: [Module; 20] = [
+    pub const ALL: [Module; 30] = [
         Module::Watermark,
         Module::ModuleList,
         Module::Fps,
@@ -47,6 +57,16 @@ impl Module {
         Module::JumpCircle,
         Module::Trail,
         Module::Particles,
+        Module::Compass,
+        Module::Chunk,
+        Module::Nether,
+        Module::Stats,
+        Module::Combo,
+        Module::DeathPoint,
+        Module::Waypoint,
+        Module::Damage,
+        Module::Cinema,
+        Module::FarTerrain,
     ];
 
     /// Имя для команд.
@@ -54,7 +74,7 @@ impl Module {
         [
             "watermark", "list", "fps", "coords", "direction", "speed", "time", "status", "item",
             "block", "keys", "crosshair", "hit", "lowhp", "shake", "zoom", "minimap", "jump",
-            "trail", "particles",
+            "trail", "particles", "compass", "chunk", "nether", "stats", "combo", "death", "waypoint", "damage", "cinema", "far",
         ][self as usize]
     }
 
@@ -62,7 +82,7 @@ impl Module {
         [
             "Watermark", "Module List", "FPS", "Coords", "Direction", "Speed", "Time",
             "Status HUD", "Item HUD", "Block HUD", "Keystrokes", "Crosshair", "Hit Marker",
-            "Low HP", "Hit Shake", "Zoom", "Minimap", "Jump Circle", "Trail", "Particles",
+            "Low HP", "Hit Shake", "Zoom", "Minimap", "Jump Circle", "Trail", "Particles", "Compass", "Chunk", "Nether XZ", "Stats", "Click Combo", "Death Point", "Waypoint", "Damage Flash", "Cinema Bars", "Far Terrain",
         ][self as usize]
     }
 
@@ -118,7 +138,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        let off = [Module::Shake, Module::Minimap];
+        let off = [Module::Shake, Module::Minimap, Module::Cinema, Module::FarTerrain];
         let on = Module::ALL
             .iter()
             .filter(|m| !off.contains(m))
@@ -209,7 +229,7 @@ pub fn command(cfg: &mut Config, args: &str) -> Result<String, String> {
     let value = value.trim();
     match cmd {
         "help" => {
-            return Ok("/rv | toggle <имя> | list | theme black/white | alpha 0-100 | name <текст> | cross plus/dot/square | size 1-12 | gap 0-10 | zoom 2-10 | fov 30-110 | pos <info/status/item/block/keys> <tl/tr/bl/br/c> | reset".into());
+            return Ok("/rv | toggle <имя> | list | theme black/white | alpha 0-100 | name <текст> | cross plus/dot/square | size 1-12 | gap 0-10 | zoom 2-10 | fov 30-110 | pos <info/status/item/block/keys> <tl/tr/bl/br/c> | wp / wp off | reset".into());
         }
         "list" => {
             let names: Vec<&str> = Module::ALL.iter().map(|m| m.id()).collect();
