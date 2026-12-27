@@ -16,6 +16,9 @@ pub struct Effects {
     rings: Vec<([f64; 3], f32)>,
     trail: Vec<([f64; 3], f32)>,
     bursts: Vec<f32>,
+    bubbles: Vec<f32>,
+    /// Сколько ещё показывать надпись крита.
+    pub crit_left: f32,
 }
 
 impl Effects {
@@ -30,6 +33,15 @@ impl Effects {
             self.bursts.remove(0);
         }
         self.bursts.push(0.0);
+    }
+    pub fn bubble(&mut self) {
+        if self.bubbles.len() >= 3 {
+            self.bubbles.remove(0);
+        }
+        self.bubbles.push(0.0);
+    }
+    pub fn crit(&mut self) {
+        self.crit_left = 0.5;
     }
     pub fn step_to(&mut self, at: [f64; 3]) {
         let far = self.trail.last().is_none_or(|(p, _)| {
@@ -49,6 +61,11 @@ impl Effects {
         for age in &mut self.bursts {
             *age += seconds;
         }
+        for age in &mut self.bubbles {
+            *age += seconds;
+        }
+        self.bubbles.retain(|b| *b < PARTICLE_LIFE);
+        self.crit_left = (self.crit_left - seconds).max(0.0);
         self.rings.retain(|r| r.1 < RING_LIFE);
         self.trail.retain(|t| t.1 < TRAIL_LIFE);
         self.bursts.retain(|b| *b < PARTICLE_LIFE);
@@ -66,6 +83,18 @@ impl Effects {
                     let (sin, cos) = angle.sin_cos();
                     c.fill(w / 2.0 + cos * radius, h / 2.0 + sin * radius, 2.0, 2.0, color);
                 }
+            }
+        }
+        for age in &self.bubbles {
+            let t = age / PARTICLE_LIFE;
+            let color = white | (((1.0 - t) * 220.0) as u32) << 24;
+            let radius = 4.0 + t * 18.0;
+            let at = |i: i32| {
+                let (sin, cos) = (i as f32 * std::f32::consts::TAU / 24.0).sin_cos();
+                (w / 2.0 + cos * radius, h / 2.0 + sin * radius)
+            };
+            for i in 0..24 {
+                line(c, at(i), at(i + 1), 1.0, color);
             }
         }
         if self.rings.is_empty() && self.trail.is_empty() {
@@ -150,7 +179,7 @@ impl Camera {
     }
 }
 
-fn line(c: &mut Canvas, a: (f32, f32), b: (f32, f32), width: f32, color: u32) {
+pub fn line(c: &mut Canvas, a: (f32, f32), b: (f32, f32), width: f32, color: u32) {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let length = dx.hypot(dy);
     if length < 0.01 || length > 600.0 {
@@ -167,4 +196,80 @@ fn line(c: &mut Canvas, a: (f32, f32), b: (f32, f32), width: f32, color: u32) {
         ),
         color,
     }));
+}
+
+/// Снежинки вокруг игрока: положение зависит только от номера и времени.
+pub fn world_particles(c: &mut Canvas, camera: &Camera, at: [f64; 3], time: f32) {
+    for i in 0..60u32 {
+        let seed = f64::from(i) * 12.9898;
+        let rand = |k: f64| ((seed + k).sin() * 43758.5453).rem_euclid(1.0);
+        // Частицы привязаны к миру и повторяются каждые 16 блоков.
+        let wrap = |base: f64, centre: f64| (base - centre + 8.0).rem_euclid(16.0) - 8.0 + centre;
+        let point = [
+            wrap(rand(1.0) * 16.0, at[0]),
+            at[1] - 1.0 + (rand(2.0) * 6.0 - f64::from(time) * 0.4).rem_euclid(6.0),
+            wrap(rand(3.0) * 16.0, at[2]),
+        ];
+        if let Some((x, y)) = camera.project(point) {
+            c.fill(x, y, 2.0, 2.0, 0xB0FF_FFFF);
+        }
+    }
+}
+
+/// Контур блока, на который смотришь.
+pub fn block_box(c: &mut Canvas, camera: &Camera, block: [i32; 3]) {
+    let corner = |i: usize| {
+        camera.project([
+            f64::from(block[0]) + (i & 1) as f64,
+            f64::from(block[1]) + (i >> 1 & 1) as f64,
+            f64::from(block[2]) + (i >> 2 & 1) as f64,
+        ])
+    };
+    let corners: Vec<_> = (0..8).map(corner).collect();
+    for a in 0..8 {
+        for bit in [1, 2, 4] {
+            if a & bit == 0
+                && let (Some(p), Some(q)) = (corners[a], corners[a | bit])
+            {
+                line(c, p, q, 1.0, 0xFFFF_FFFF);
+            }
+        }
+    }
+}
+
+/// Примерная дуга полёта. Стены не учитываются: мод видит блоки только по взгляду.
+pub fn trajectory(c: &mut Canvas, camera: &Camera, eye: [f64; 3], yaw: f32, pitch: f32, item: &str) {
+    // (скорость блоков за тик, гравитация)
+    let (speed, gravity) = match item.rsplit(':').next().unwrap_or("") {
+        "bow" => (3.0, 0.05),
+        "crossbow" => (3.15, 0.05),
+        "trident" => (2.5, 0.05),
+        "ender_pearl" | "snowball" | "egg" => (1.5, 0.03),
+        "splash_potion" | "lingering_potion" | "experience_bottle" => (0.5, 0.05),
+        _ => return,
+    };
+    let (sy, cy) = f64::from(yaw).to_radians().sin_cos();
+    let (sp, cp) = f64::from(pitch).to_radians().sin_cos();
+    let mut v = [-sy * cp * speed, -sp * speed, cy * cp * speed];
+    let mut p = [eye[0], eye[1] - 0.1, eye[2]];
+    let mut last = None;
+    for _ in 0..80 {
+        for i in 0..3 {
+            p[i] += v[i];
+            v[i] *= 0.99;
+        }
+        v[1] -= gravity;
+        let point = camera.project(p);
+        if let (Some(a), Some(b)) = (last, point) {
+            line(c, a, b, 1.0, 0xD0FF_FFFF);
+        }
+        last = point;
+        // Останавливаемся на уровне ног.
+        if p[1] < eye[1] - EYE && v[1] < 0.0 {
+            if let Some((x, y)) = point {
+                c.fill(x - 3.0, y - 3.0, 6.0, 6.0, 0xC0FF_FFFF);
+            }
+            break;
+        }
+    }
 }

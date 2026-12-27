@@ -1,9 +1,9 @@
 id = "rootvisuals"
 name = "RootVisuals"
-version = "0.5.0"
+version = "0.6.0"
 description = "Black and white visuals. Right Shift or /rv opens the menu."
 authors = ["gok103180-oss"]
 api = "0.1"
 side = "client"
-capabilities = ["render", "input", "ui", "storage", "game-read"]
+capabilities = ["render", "input", "ui", "storage", "game-read", "command"]
 experimental = ["render", "input", "ui"]

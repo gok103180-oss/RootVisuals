@@ -12,6 +12,10 @@ pub struct Extra {
     pub combo: u32,
     combo_left: f32,
     damage: f32,
+    /// Перезарядка удара: прошло и всего, секунды.
+    pub swing_time: (f32, f32),
+    /// Перезарядка жемчуга и подобного: осталось секунд.
+    pub item_wait: f32,
     health: f32,
 }
 
@@ -20,7 +24,32 @@ impl Extra {
         self.combo += 1;
         self.combo_left = 1.0;
     }
+    /// Скорость атаки берётся по названию оружия (без учёта чар и эффектов).
+    pub fn attack(&mut self, item: Option<&str>) {
+        let item = item.unwrap_or("");
+        let speed = if item.ends_with("_sword") {
+            1.6
+        } else if item.ends_with("_axe") && !item.ends_with("pickaxe") {
+            0.9
+        } else if item.ends_with("pickaxe") {
+            1.2
+        } else if item.ends_with("shovel") || item.ends_with("trident") {
+            1.0
+        } else if item.ends_with("mace") {
+            0.6
+        } else {
+            4.0
+        };
+        self.swing_time = (0.0, 1.0 / speed);
+    }
+    pub fn used(&mut self, item: &str) {
+        if item.ends_with("ender_pearl") && self.item_wait <= 0.0 {
+            self.item_wait = 1.0;
+        }
+    }
     pub fn age(&mut self, seconds: f32) {
+        self.swing_time.0 += seconds;
+        self.item_wait = (self.item_wait - seconds).max(0.0);
         self.combo_left -= seconds;
         if self.combo_left <= 0.0 {
             self.combo = 0;

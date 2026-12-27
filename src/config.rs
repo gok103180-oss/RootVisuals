@@ -1,93 +1,88 @@
-//! Настройки: хранение и команды /rv.
+//! Настройки, профили (конфиги) и команды /rv.
 use horizon_mod_sdk::storage;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Module {
-    Watermark,
-    ModuleList,
-    Fps,
-    Coords,
-    Direction,
-    Speed,
-    Time,
-    Status,
-    Item,
-    Block,
-    Keystrokes,
-    Crosshair,
-    HitMarker,
-    LowHealth,
-    Shake,
-    Zoom,
-    Minimap,
-    JumpCircle,
-    Trail,
-    Particles,
-    Compass,
-    Chunk,
-    Nether,
-    Stats,
-    Combo,
-    DeathPoint,
-    Waypoint,
-    Damage,
-    Cinema,
-    FarTerrain,
+macro_rules! modules {
+    ($($group:literal: { $($v:ident $id:literal $title:literal,)* })*) => {
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        pub enum Module { $($($v,)*)* }
+
+        impl Module {
+            pub const ALL: &'static [Module] = &[$($(Module::$v,)*)*];
+            /// Разделы меню.
+            pub const GROUPS: &'static [(&'static str, &'static [Module])] =
+                &[$(($group, &[$(Module::$v,)*]),)*];
+            /// Имя для команд и сохранения.
+            pub fn id(self) -> &'static str {
+                match self { $($(Module::$v => $id,)*)* }
+            }
+            pub fn title(self) -> &'static str {
+                match self { $($(Module::$v => $title,)*)* }
+            }
+        }
+    };
+}
+
+modules! {
+    "Visuals": {
+        Crosshair "crosshair" "Crosshair",
+        HitMarker "hit" "Hit Marker",
+        HitBubble "bubble" "Hit Bubble",
+        Particles "particles" "Hit Particles",
+        Crit "crit" "Crit Effect",
+        JumpCircle "jump" "Jump Circle",
+        Trail "trail" "Trail",
+        WorldParticles "world" "World Particles",
+        BlockOverlay "overlay" "Block Overlay",
+        Trajectory "trajectory" "Trajectory",
+        Shake "shake" "Hit Shake",
+        Zoom "zoom" "Zoom (C)",
+        Scope "scope" "Scope Overlay",
+        Damage "damage" "Damage Flash",
+        LowHealth "lowhp" "Low HP",
+        Vignette "vignette" "Vignette",
+        Dim "dim" "Screen Dim",
+        Glow "glow" "Pulse Glow",
+        Cinema "cinema" "Cinema Bars",
+        FarTerrain "far" "Far Terrain",
+    }
+    "HUD": {
+        Watermark "watermark" "Watermark",
+        ModuleList "list" "Module List",
+        Fps "fps" "FPS",
+        Coords "coords" "Coords",
+        Direction "direction" "Direction",
+        Angles "angles" "Yaw / Pitch",
+        Speed "speed" "Speed",
+        Time "time" "Time",
+        Day "day" "Day Counter",
+        Status "status" "Status HUD",
+        Item "item" "Item HUD",
+        Block "block" "Block HUD",
+        Keystrokes "keys" "Keystrokes",
+        Compass "compass" "Compass",
+        Chunk "chunk" "Chunk",
+        Nether "nether" "Nether XZ",
+        Stats "stats" "Stats",
+        Combo "combo" "Click Combo",
+        Cooldown "cooldown" "Attack Cooldown",
+        Hotbar "hotbar" "Hotbar Accent",
+        Minimap "minimap" "Minimap",
+    }
+    "Utility": {
+        DeathPoint "death" "Death Point",
+        Waypoint "waypoint" "Waypoint",
+        Tracers "tracers" "Tracers",
+        FoodWarn "foodwarn" "Low Food",
+        Notify "notify" "Notifications",
+        ChatAlert "chatalert" "Chat Alert",
+        Streamer "streamer" "Streamer Mode",
+        NightVision "night" "Night Vision (cheats)",
+    }
 }
 
 impl Module {
-    pub const ALL: [Module; 30] = [
-        Module::Watermark,
-        Module::ModuleList,
-        Module::Fps,
-        Module::Coords,
-        Module::Direction,
-        Module::Speed,
-        Module::Time,
-        Module::Status,
-        Module::Item,
-        Module::Block,
-        Module::Keystrokes,
-        Module::Crosshair,
-        Module::HitMarker,
-        Module::LowHealth,
-        Module::Shake,
-        Module::Zoom,
-        Module::Minimap,
-        Module::JumpCircle,
-        Module::Trail,
-        Module::Particles,
-        Module::Compass,
-        Module::Chunk,
-        Module::Nether,
-        Module::Stats,
-        Module::Combo,
-        Module::DeathPoint,
-        Module::Waypoint,
-        Module::Damage,
-        Module::Cinema,
-        Module::FarTerrain,
-    ];
-
-    /// Имя для команд.
-    pub fn id(self) -> &'static str {
-        [
-            "watermark", "list", "fps", "coords", "direction", "speed", "time", "status", "item",
-            "block", "keys", "crosshair", "hit", "lowhp", "shake", "zoom", "minimap", "jump",
-            "trail", "particles", "compass", "chunk", "nether", "stats", "combo", "death", "waypoint", "damage", "cinema", "far",
-        ][self as usize]
-    }
-
-    pub fn title(self) -> &'static str {
-        [
-            "Watermark", "Module List", "FPS", "Coords", "Direction", "Speed", "Time",
-            "Status HUD", "Item HUD", "Block HUD", "Keystrokes", "Crosshair", "Hit Marker",
-            "Low HP", "Hit Shake", "Zoom", "Minimap", "Jump Circle", "Trail", "Particles", "Compass", "Chunk", "Nether XZ", "Stats", "Click Combo", "Death Point", "Waypoint", "Damage Flash", "Cinema Bars", "Far Terrain",
-        ][self as usize]
-    }
-
     pub fn parse(s: &str) -> Option<Module> {
-        Module::ALL.into_iter().find(|m| m.id() == s)
+        Module::ALL.iter().copied().find(|m| m.id() == s)
     }
 }
 
@@ -103,14 +98,17 @@ pub enum Anchor {
 }
 
 impl Anchor {
-    const IDS: [&str; 5] = ["tl", "tr", "bl", "br", "c"];
-    const ALL: [Anchor; 5] = [
+    pub const IDS: [&str; 5] = ["tl", "tr", "bl", "br", "c"];
+    pub const ALL: [Anchor; 5] = [
         Anchor::TopLeft,
         Anchor::TopRight,
         Anchor::BottomLeft,
         Anchor::BottomRight,
         Anchor::Center,
     ];
+    pub fn id(self) -> &'static str {
+        Anchor::IDS[self as usize]
+    }
     fn parse(s: &str) -> Option<Anchor> {
         Anchor::IDS.iter().position(|a| *a == s).map(|i| Anchor::ALL[i])
     }
@@ -118,36 +116,34 @@ impl Anchor {
 
 /// Блоки, которые можно двигать по углам.
 pub const MOVABLE: [&str; 5] = ["info", "status", "item", "block", "keys"];
+pub const CROSSES: [&str; 5] = ["plus", "dot", "square", "circle", "x"];
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Config {
-    on: u32,
+    on: u64,
     pub white: bool,
     /// Непрозрачность плашек, 0..100.
     pub alpha: u32,
     pub name: String,
-    /// plus, dot, square
+    pub nick: String,
     pub cross: String,
     pub size: f32,
     pub gap: f32,
     pub zoom: f32,
-    /// Угол обзора из настроек игры, нужен для кольца и следа.
+    /// Угол обзора из настроек игры, нужен для эффектов в мире.
     pub fov: f32,
     pub places: [Anchor; 5],
 }
 
 impl Default for Config {
+    /// Все функции выключены.
     fn default() -> Self {
-        let off = [Module::Shake, Module::Minimap, Module::Cinema, Module::FarTerrain];
-        let on = Module::ALL
-            .iter()
-            .filter(|m| !off.contains(m))
-            .fold(0, |bits, m| bits | 1 << *m as u32);
         Config {
-            on,
+            on: 0,
             white: false,
             alpha: 70,
             name: "RootVisuals".into(),
+            nick: String::new(),
             cross: "plus".into(),
             size: 4.0,
             gap: 3.0,
@@ -164,6 +160,9 @@ impl Default for Config {
     }
 }
 
+/// Ключ текущих настроек (новый, чтобы после обновления всё было выключено).
+const CURRENT: &str = "current";
+
 impl Config {
     pub fn is_on(&self, m: Module) -> bool {
         self.on & (1 << m as u32) != 0
@@ -171,47 +170,90 @@ impl Config {
     pub fn toggle(&mut self, m: Module) {
         self.on ^= 1 << m as u32;
     }
-
-    pub fn load() -> Config {
-        let mut cfg = Config::default();
-        // Функции, появившиеся после сохранения, берут значение по умолчанию.
-        let defaults = cfg.on;
-        let mut known = 17;
-        let text = storage::get("config").and_then(|v| String::from_utf8(v).ok());
-        for line in text.unwrap_or_default().lines() {
-            let Some((key, value)) = line.split_once('=') else {
-                continue;
-            };
-            if key == "count" {
-                known = value.parse().unwrap_or(known);
-            } else if key == "on" {
-                cfg.on = value.parse().unwrap_or(cfg.on);
-            } else {
-                let _ = command(&mut cfg, &format!("{key} {value}"));
-            }
-        }
-        let old = (1u32 << known.min(31)) - 1;
-        cfg.on = (cfg.on & old) | (defaults & !old);
-        cfg
+    pub fn disable_all(&mut self) {
+        self.on = 0;
     }
 
-    pub fn save(&self) {
+    /// Функции пишутся по именам, так конфиги переживают обновления.
+    fn text(&self) -> String {
         let mut text = format!(
-            "on={}\ntheme={}\nalpha={}\nname={}\ncross={}\nsize={}\ngap={}\nzoom={}\n",
-            self.on,
+            "theme={}\nalpha={}\nname={}\nnick={}\ncross={}\nsize={}\ngap={}\nzoom={}\nfov={}\n",
             if self.white { "white" } else { "black" },
             self.alpha,
             self.name,
+            self.nick,
             self.cross,
             self.size,
             self.gap,
             self.zoom,
+            self.fov,
         );
-        text += &format!("fov={}\ncount={}\n", self.fov, Module::ALL.len());
         for (id, place) in MOVABLE.iter().zip(self.places) {
-            text += &format!("pos={id} {}\n", Anchor::IDS[place as usize]);
+            text += &format!("pos={id} {}\n", place.id());
         }
-        let _ = storage::set("config", text.as_bytes());
+        for m in Module::ALL.iter().filter(|m| self.is_on(**m)) {
+            text += &format!("on={}\n", m.id());
+        }
+        text
+    }
+
+    fn parse(text: &str) -> Config {
+        let mut cfg = Config::default();
+        for line in text.lines() {
+            match line.split_once('=') {
+                Some(("on", id)) => {
+                    if let Some(m) = Module::parse(id) {
+                        cfg.on |= 1 << m as u32;
+                    }
+                }
+                Some((key, value)) => {
+                    let _ = command(&mut cfg, &format!("{key} {value}"));
+                }
+                None => {}
+            }
+        }
+        cfg
+    }
+
+    fn read(key: &str) -> Option<Config> {
+        let text = String::from_utf8(storage::get(key)?).ok()?;
+        Some(Config::parse(&text))
+    }
+
+    pub fn load() -> Config {
+        Config::read(CURRENT).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let _ = storage::set(CURRENT, self.text().as_bytes());
+    }
+
+    fn profile_key(name: &str) -> Result<String, String> {
+        let good = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-".contains(c);
+        if name.is_empty() || name.len() > 32 || !name.chars().all(good) {
+            return Err("Имя конфига: a-z, 0-9, _ или -".into());
+        }
+        Ok(format!("cfg.{name}"))
+    }
+
+    pub fn exists(name: &str) -> bool {
+        Config::profile_key(name).is_ok_and(|k| storage::get(&k).is_some())
+    }
+
+    pub fn save_profile(&self, name: &str) -> Result<String, String> {
+        storage::set(&Config::profile_key(name)?, self.text().as_bytes())?;
+        Ok(format!("Конфиг {name} сохранён"))
+    }
+
+    pub fn load_profile(&mut self, name: &str) -> Result<String, String> {
+        let key = Config::profile_key(name)?;
+        *self = Config::read(&key).ok_or("Такого конфига нет")?;
+        Ok(format!("Конфиг {name} загружен"))
+    }
+
+    pub fn delete_profile(name: &str) -> Result<String, String> {
+        storage::delete(&Config::profile_key(name)?);
+        Ok(format!("Конфиг {name} удалён"))
     }
 }
 
@@ -229,7 +271,7 @@ pub fn command(cfg: &mut Config, args: &str) -> Result<String, String> {
     let value = value.trim();
     match cmd {
         "help" => {
-            return Ok("/rv | toggle <имя> | list | theme black/white | alpha 0-100 | name <текст> | cross plus/dot/square | size 1-12 | gap 0-10 | zoom 2-10 | fov 30-110 | pos <info/status/item/block/keys> <tl/tr/bl/br/c> | wp / wp off | reset".into());
+            return Ok("/rv | toggle <имя> | list | config save/load/delete <имя> | theme black/white | alpha 0-100 | name <текст> | nick <ник> | cross plus/dot/square/circle/x | size 1-12 | gap 0-10 | zoom 2-10 | fov 30-110 | pos <info/status/item/block/keys> <tl/tr/bl/br/c> | wp / wp off | off | reset".into());
         }
         "list" => {
             let names: Vec<&str> = Module::ALL.iter().map(|m| m.id()).collect();
@@ -240,6 +282,15 @@ pub fn command(cfg: &mut Config, args: &str) -> Result<String, String> {
             cfg.toggle(m);
             return Ok(format!("{}: {}", m.title(), if cfg.is_on(m) { "ON" } else { "OFF" }));
         }
+        "config" => {
+            let (action, name) = value.split_once(' ').ok_or("/rv config save|load|delete <имя>")?;
+            return match action {
+                "save" => cfg.save_profile(name.trim()),
+                "load" => cfg.load_profile(name.trim()),
+                "delete" => Config::delete_profile(name.trim()),
+                _ => Err("/rv config save|load|delete <имя>".into()),
+            };
+        }
         "theme" => match value {
             "black" => cfg.white = false,
             "white" => cfg.white = true,
@@ -247,7 +298,8 @@ pub fn command(cfg: &mut Config, args: &str) -> Result<String, String> {
         },
         "alpha" => cfg.alpha = number(value, 0.0, 100.0)? as u32,
         "name" if !value.is_empty() => cfg.name = value.chars().take(32).collect(),
-        "cross" if ["plus", "dot", "square"].contains(&value) => cfg.cross = value.into(),
+        "nick" => cfg.nick = value.chars().take(16).collect(),
+        "cross" if CROSSES.contains(&value) => cfg.cross = value.into(),
         "size" => cfg.size = number(value, 1.0, 12.0)?,
         "gap" => cfg.gap = number(value, 0.0, 10.0)?,
         "zoom" => cfg.zoom = number(value, 2.0, 10.0)?,
@@ -260,6 +312,7 @@ pub fn command(cfg: &mut Config, args: &str) -> Result<String, String> {
                 .ok_or("Блоки: info, status, item, block, keys")?;
             cfg.places[i] = Anchor::parse(place.trim()).ok_or("Места: tl, tr, bl, br, c")?;
         }
+        "off" => cfg.disable_all(),
         "reset" => *cfg = Config::default(),
         _ => return Err("Неизвестная команда: /rv help".into()),
     }

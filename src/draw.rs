@@ -2,7 +2,7 @@
 use crate::{
     RootVisuals,
     config::{Anchor, Config, Module},
-    effects::{Camera, EYE},
+    effects::{self, Camera, EYE},
 };
 use horizon_mod_sdk::{
     game, input,
@@ -89,14 +89,9 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
     let ink = c.ink;
     let solid = 0xFF00_0000 | ink;
 
-    // Пока открыто меню, рисуем только его.
-    if m.menu.open {
-        m.menu.draw(&mut c, cfg, w, h);
-        return c.out;
-    }
-
     let zoom = if m.zooming { cfg.zoom } else { 1.0 };
     let fov = 2.0 * ((cfg.fov.to_radians() / 2.0).tan() / zoom).atan().to_degrees();
+    screen(&mut c, m, w, h);
     m.extra.overlay(&mut c, |md| cfg.is_on(md), w, h);
     m.effects.draw(&mut c, |md| cfg.is_on(md), fov, w, h);
 
@@ -116,6 +111,26 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         if cfg.is_on(Module::Compass) {
             m.extra.compass(&mut c, p.yaw, w);
         }
+        if cfg.is_on(Module::Tracers) {
+            for point in [m.extra.death, m.extra.waypoint].into_iter().flatten() {
+                if let Some(to) = camera.project([point[0], point[1] + 1.0, point[2]]) {
+                    effects::line(&mut c, (w / 2.0, h - 40.0), to, 1.0, 0x90FF_FFFF);
+                }
+            }
+        }
+        if cfg.is_on(Module::WorldParticles) {
+            effects::world_particles(&mut c, &camera, at, m.session);
+        }
+        if cfg.is_on(Module::BlockOverlay)
+            && let Some(hit) = game::raycast(5.0)
+        {
+            effects::block_box(&mut c, &camera, [hit.block_x, hit.block_y, hit.block_z]);
+        }
+        if cfg.is_on(Module::Trajectory)
+            && let Some(item) = input::held()
+        {
+            effects::trajectory(&mut c, &camera, [p.x, p.y + EYE, p.z], p.yaw, p.pitch, &item.id);
+        }
     }
 
     // Текстовый блок: вотермарка и информация.
@@ -127,8 +142,12 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         lines.push(format!("{} FPS", render::frame_stats().fps));
     }
     if let Some(p) = &player {
-        if cfg.is_on(Module::Coords) {
+        if cfg.is_on(Module::Coords) && !cfg.is_on(Module::Streamer) {
             lines.push(format!("XYZ {} {} {}", p.x.floor(), p.y.floor(), p.z.floor()));
+        }
+        if cfg.is_on(Module::Angles) {
+            let yaw = (p.yaw + 180.0).rem_euclid(360.0) - 180.0;
+            lines.push(format!("Yaw {yaw:.1}  Pitch {:.1}", p.pitch));
         }
         if cfg.is_on(Module::Direction) {
             lines.push(facing(p.yaw).to_string());
@@ -138,14 +157,14 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         }
     }
     if let Some(p) = &player {
-        if cfg.is_on(Module::Chunk) {
+        if cfg.is_on(Module::Chunk) && !cfg.is_on(Module::Streamer) {
             lines.push(format!(
                 "Chunk {} {}",
                 (p.x / 16.0).floor(),
                 (p.z / 16.0).floor()
             ));
         }
-        if cfg.is_on(Module::Nether) {
+        if cfg.is_on(Module::Nether) && !cfg.is_on(Module::Streamer) {
             let (name, k) = if p.dimension.ends_with("the_nether") {
                 ("Overworld", 8.0)
             } else {
@@ -153,6 +172,11 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
             };
             lines.push(format!("{name} {} {}", (p.x * k).floor(), (p.z * k).floor()));
         }
+    }
+    if cfg.is_on(Module::Day)
+        && let Some(t) = game::get_clock()
+    {
+        lines.push(format!("Day {}", t.day_time / 24000 + 1));
     }
     if cfg.is_on(Module::Stats) {
         lines.push(format!(
@@ -213,7 +237,11 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
     if cfg.is_on(Module::Block)
         && let Some(hit) = game::raycast(5.0)
     {
-        let short = hit.block.rsplit(':').next().unwrap_or("").replace('_', " ");
+        let meters = player.as_ref().map_or(0.0, |p| {
+            ((hit.x - p.x).powi(2) + (hit.y - p.y - EYE).powi(2) + (hit.z - p.z).powi(2)).sqrt()
+        });
+        let name = hit.block.rsplit(':').next().unwrap_or("").replace('_', " ");
+        let short = format!("{name}  {meters:.1}m");
         let width = render::text_width(&short) + 12.0;
         let (x, y) = layout.place(cfg.places[3], width, 16.0);
         c.card(x, y, width, 16.0);
@@ -228,7 +256,25 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
     if cfg.is_on(Module::Crosshair) {
         // После удара прицел расходится и плавно сжимается.
         let (s, g) = (cfg.size, cfg.gap + m.swing * m.swing * 4.0);
+        if cfg.cross == "circle" || cfg.cross == "x" {
+            if cfg.cross == "circle" {
+                let at = |i: i32| {
+                    let (sin, cos) = (i as f32 * std::f32::consts::TAU / 20.0).sin_cos();
+                    (cx + 0.5 + cos * (s + g - 2.0), cy + 0.5 + sin * (s + g - 2.0))
+                };
+                for i in 0..20 {
+                    effects::line(&mut c, at(i), at(i + 1), 1.0, 0xFFFF_FFFF);
+                }
+            } else {
+                for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                    let from = (cx + dx * g, cy + dy * g);
+                    let to = (cx + dx * (g + s), cy + dy * (g + s));
+                    effects::line(&mut c, from, to, 1.0, 0xFFFF_FFFF);
+                }
+            }
+        }
         let parts: Vec<[f32; 4]> = match cfg.cross.as_str() {
+            "circle" | "x" => Vec::new(),
             "dot" => vec![[-1.0, -1.0, 3.0, 3.0]],
             "square" => vec![
                 [-s, -s, s * 2.0 + 1.0, 1.0],
@@ -254,6 +300,33 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
                 c.fill(cx + dx, cy + dy, 1.0, 1.0, 0xFFFF_FFFF);
             }
         }
+    }
+
+    if cfg.is_on(Module::Cooldown) {
+        let (passed, total) = m.extra.swing_time;
+        if total > 0.0 && passed < total {
+            c.fill(cx - 8.0, cy + 10.0, 17.0, 2.0, 0x8080_8080);
+            c.fill(cx - 8.0, cy + 10.0, 17.0 * (passed / total), 2.0, 0xFFFF_FFFF);
+        }
+        if m.extra.item_wait > 0.0 {
+            c.text(cx + 12.0, cy - 4.0, &format!("{:.1}s", m.extra.item_wait), ink);
+        }
+    }
+    if m.effects.crit_left > 0.0 {
+        c.text(cx - render::text_width("CRIT!") / 2.0, cy - 24.0, "CRIT!", 0xFF_FFFF);
+    }
+    if cfg.is_on(Module::FoodWarn) && player.as_ref().is_some_and(|p| p.food <= 6) {
+        let text = "Low food!";
+        let width = render::text_width(text) + 10.0;
+        c.card(cx - width / 2.0, cy - 48.0, width, 14.0);
+        c.text(cx - width / 2.0 + 5.0, cy - 44.0, text, ink);
+    }
+    if m.toast.1 > 0.0 {
+        let width = render::text_width(&m.toast.0) + 12.0;
+        let slide = (m.toast.1 * 4.0).min(1.0);
+        let (x, y) = (w - (width + 4.0) * slide, h - 58.0);
+        c.card(x, y, width, 16.0);
+        c.text(x + 6.0, y + 4.0, &m.toast.0, ink);
     }
 
     // Мало здоровья: рамка по краям.
@@ -315,5 +388,47 @@ fn keystrokes(c: &mut Canvas, layout: &mut Layout, cfg: &Config) {
         c.fill(ox + x, oy + y, kw, kh, if held { solid } else { c.back });
         let tw = render::text_width(&label);
         c.text(ox + x + ((kw - tw) / 2.0).floor(), oy + y + ((kh - 8.0) / 2.0).floor(), &label, color & 0xFF_FFFF);
+    }
+}
+
+/// Эффекты на весь экран, под остальным HUD.
+fn screen(c: &mut Canvas, m: &RootVisuals, w: f32, h: f32) {
+    let on = |md| m.cfg.is_on(md);
+    if on(Module::Dim) {
+        c.fill(0.0, 0.0, w, h, 0x3000_0000);
+    }
+    let edges = |c: &mut Canvas, from: f32, size: f32, color: u32| {
+        c.fill(from, from, w - from * 2.0, size, color);
+        c.fill(from, h - from - size, w - from * 2.0, size, color);
+        c.fill(from, from + size, size, h - (from + size) * 2.0, color);
+        c.fill(w - from - size, from + size, size, h - (from + size) * 2.0, color);
+    };
+    if on(Module::Vignette) {
+        for i in 0..6u32 {
+            edges(c, i as f32 * 5.0, 5.0, (0x60 - i * 0x10) << 24);
+        }
+    }
+    if on(Module::Glow) {
+        let pulse = 0.5 + 0.5 * (m.session * 2.5).sin();
+        for i in 0..4u32 {
+            let alpha = ((0x50 - i * 0x14) as f32 * pulse) as u32;
+            edges(c, i as f32 * 2.0, 2.0, alpha << 24 | 0x00FF_FFFF);
+        }
+    }
+    if on(Module::Scope) && m.zooming {
+        let side = (w - h) / 2.0;
+        if side > 0.0 {
+            c.fill(0.0, 0.0, side, h, 0xE000_0000);
+            c.fill(w - side, 0.0, side, h, 0xE000_0000);
+        }
+        c.fill(side.max(0.0), h / 2.0, w - side.max(0.0) * 2.0, 1.0, 0x80FF_FFFF);
+        c.fill(w / 2.0, 0.0, 1.0, h, 0x80FF_FFFF);
+    }
+    if on(Module::Hotbar) {
+        // Полоска бежит над хотбаром.
+        let x = w / 2.0 - 91.0;
+        let t = (m.session * 0.6).fract() * 142.0;
+        c.fill(x, h - 24.0, 182.0, 1.0, 0x60FF_FFFF);
+        c.fill(x + t, h - 24.0, 40.0, 2.0, 0xFFFF_FFFF);
     }
 }

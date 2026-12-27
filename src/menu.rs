@@ -1,206 +1,204 @@
-//! ClickGUI: три колонки, скруглённые панели и курсор, управляемый взглядом.
-use crate::{
-    config::{Config, Module},
-    draw::Canvas,
+//! Меню на кнопках игры: мир за ним не крутится, нажимается пальцем.
+use crate::config::{Anchor, CROSSES, Config, MOVABLE, Module};
+use horizon_mod_sdk::{
+    render,
+    ui::{ButtonWidget, Widget},
 };
-use horizon_mod_sdk::render::{self, Point, QuadShape, Shape};
 
-const TABS: [(&str, &[Module]); 4] = [
-    (
-        "HUD",
-        &[
-            Module::Watermark,
-            Module::ModuleList,
-            Module::Fps,
-            Module::Coords,
-            Module::Direction,
-            Module::Speed,
-            Module::Time,
-        ],
-    ),
-    (
-        "INFO",
-        &[
-            Module::Compass,
-            Module::Chunk,
-            Module::Nether,
-            Module::Stats,
-            Module::Combo,
-            Module::DeathPoint,
-            Module::Waypoint,
-        ],
-    ),
-    (
-        "PLAYER",
-        &[
-            Module::Status,
-            Module::Item,
-            Module::Block,
-            Module::Keystrokes,
-            Module::Minimap,
-            Module::FarTerrain,
-        ],
-    ),
-    (
-        "VISUAL",
-        &[
-            Module::Crosshair,
-            Module::HitMarker,
-            Module::LowHealth,
-            Module::Shake,
-            Module::Zoom,
-            Module::JumpCircle,
-            Module::Trail,
-            Module::Particles,
-            Module::Damage,
-            Module::Cinema,
-        ],
-    ),
-];
+pub const SLOTS: u32 = 3;
 
-const COLUMN: f32 = 112.0;
-const GAP: f32 = 6.0;
-const HEADER: f32 = 22.0;
-const ROW: f32 = 15.0;
-const WIDTH: f32 = COLUMN * 4.0 + GAP * 3.0;
-const HEIGHT: f32 = HEADER + ROW * 10.0 + 6.0;
+// Номера кнопок. Функции занимают 0..100.
+const GROUP: u32 = 100;
+const CONFIGS: u32 = 110;
+const SETTINGS: u32 = 111;
+const BACK: u32 = 112;
+const NEXT: u32 = 113;
+const ALL_OFF: u32 = 114;
+const SAVE: u32 = 200;
+const LOAD: u32 = 210;
+const THEME: u32 = 300;
+const ALPHA: u32 = 301;
+const CROSS: u32 = 302;
+const SIZE: u32 = 303;
+const GAP: u32 = 304;
+const ZOOM: u32 = 305;
+const FOV: u32 = 306;
+const PLACE: u32 = 310;
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Hit {
-    Toggle(Module),
-    Theme,
-    Close,
+#[derive(Default, Clone, Copy, PartialEq)]
+enum Page {
+    #[default]
+    Main,
+    Group(usize),
+    Configs,
+    Settings,
 }
 
 #[derive(Default)]
 pub struct Menu {
-    pub open: bool,
-    tab: usize,
-    row: usize,
-    /// Курсор относительно левого верхнего угла экрана.
-    cursor: (f32, f32),
-    look: Option<(f32, f32)>,
+    page: Page,
+    scroll: usize,
+}
+
+fn button(id: u32, label: impl Into<String>) -> Widget {
+    Widget::Button(ButtonWidget {
+        id,
+        label: label.into(),
+    })
+}
+
+/// Сколько кнопок влезает на экран.
+fn rows() -> usize {
+    let (_, h) = render::gui_size();
+    (((h - 68.0) / 26.0).floor() as usize).clamp(3, 12)
+}
+
+fn next(value: f32, steps: &[f32]) -> f32 {
+    steps.iter().copied().find(|s| *s > value).unwrap_or(steps[0])
 }
 
 impl Menu {
-    pub fn reset(&mut self, w: f32, h: f32) {
-        self.cursor = (w / 2.0, h / 2.0);
-        self.look = None;
-    }
-    /// Поворот камеры двигает курсор.
-    pub fn look(&mut self, yaw: f32, pitch: f32, w: f32, h: f32) {
-        if let Some((old_yaw, old_pitch)) = self.look {
-            let dx = (yaw - old_yaw + 540.0).rem_euclid(360.0) - 180.0;
-            self.cursor.0 = (self.cursor.0 + dx * 4.0).clamp(0.0, w);
-            self.cursor.1 = (self.cursor.1 + (pitch - old_pitch) * 4.0).clamp(0.0, h);
-        }
-        self.look = Some((yaw, pitch));
-    }
-    pub fn step(&mut self, by: isize) {
-        let len = TABS[self.tab].1.len() as isize;
-        self.row = (self.row as isize + by).rem_euclid(len) as usize;
-    }
-    pub fn tab(&mut self, by: isize) {
-        self.tab = (self.tab as isize + by).rem_euclid(TABS.len() as isize) as usize;
-        self.row = 0;
-    }
-    pub fn selected(&self) -> Module {
-        TABS[self.tab].1[self.row]
+    pub fn home(&mut self) {
+        *self = Menu::default();
     }
 
-    fn origin(w: f32, h: f32) -> (f32, f32) {
-        (((w - WIDTH) / 2.0).floor(), ((h - HEIGHT) / 2.0).floor())
-    }
-
-    /// Что сейчас под курсором.
-    pub fn hit(&self, w: f32, h: f32) -> Option<Hit> {
-        let (x, y) = Self::origin(w, h);
-        let (cx, cy) = self.cursor;
-        let inside = |rx: f32, ry: f32, rw: f32, rh: f32| {
-            cx >= rx && cx < rx + rw && cy >= ry && cy < ry + rh
-        };
-        if inside(x + WIDTH - 16.0, y - 20.0, 16.0, 16.0) {
-            return Some(Hit::Close);
-        }
-        if inside(x, y + HEIGHT + 6.0, COLUMN, 18.0) {
-            return Some(Hit::Theme);
-        }
-        for (i, (_, modules)) in TABS.iter().enumerate() {
-            let col = x + i as f32 * (COLUMN + GAP);
-            for (j, module) in modules.iter().enumerate() {
-                if inside(col, y + HEADER + j as f32 * ROW, COLUMN, ROW) {
-                    return Some(Hit::Toggle(*module));
+    fn items(&self, cfg: &Config) -> Vec<Widget> {
+        match self.page {
+            Page::Main => {
+                let mut list: Vec<Widget> = Module::GROUPS
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (name, mods))| {
+                        let on = mods.iter().filter(|m| cfg.is_on(**m)).count();
+                        button(GROUP + i as u32, format!("{name}  [{on}/{}]", mods.len()))
+                    })
+                    .collect();
+                list.push(button(CONFIGS, "Configs"));
+                list.push(button(SETTINGS, "Settings"));
+                list.push(button(ALL_OFF, "Disable all"));
+                list
+            }
+            Page::Group(i) => Module::GROUPS[i]
+                .1
+                .iter()
+                .map(|m| {
+                    let mark = if cfg.is_on(*m) { "[ON]" } else { "[  ]" };
+                    button(*m as u32, format!("{mark} {}", m.title()))
+                })
+                .collect(),
+            Page::Configs => {
+                let mut list = Vec::new();
+                for n in 1..=SLOTS {
+                    let used = Config::exists(&format!("slot{n}"));
+                    list.push(button(SAVE + n, format!("Save to slot {n}")));
+                    list.push(button(
+                        LOAD + n,
+                        format!("Load slot {n}{}", if used { "" } else { " (empty)" }),
+                    ));
                 }
+                list
+            }
+            Page::Settings => {
+                let mut list = vec![
+                    button(THEME, format!("Theme: {}", if cfg.white { "White" } else { "Black" })),
+                    button(ALPHA, format!("Panel alpha: {}%", cfg.alpha)),
+                    button(CROSS, format!("Crosshair: {}", cfg.cross)),
+                    button(SIZE, format!("Crosshair size: {}", cfg.size)),
+                    button(GAP, format!("Crosshair gap: {}", cfg.gap)),
+                    button(ZOOM, format!("Zoom: x{}", cfg.zoom)),
+                    button(FOV, format!("Game FOV: {}", cfg.fov)),
+                ];
+                for (i, name) in MOVABLE.iter().enumerate() {
+                    list.push(button(
+                        PLACE + i as u32,
+                        format!("{name} position: {}", cfg.places[i].id()),
+                    ));
+                }
+                list
+            }
+        }
+    }
+
+    pub fn title(&self) -> String {
+        let page = match self.page {
+            Page::Main => return "RootVisuals".into(),
+            Page::Group(i) => Module::GROUPS[i].0,
+            Page::Configs => "Configs",
+            Page::Settings => "Settings",
+        };
+        format!("RootVisuals - {page}")
+    }
+
+    /// Текущая страница с кнопками листания.
+    pub fn widgets(&self, cfg: &Config) -> Vec<Widget> {
+        let items = self.items(cfg);
+        let rows = rows();
+        let back = self.page != Page::Main;
+        if items.len() + usize::from(back) <= rows {
+            let mut list = items;
+            if back {
+                list.push(button(BACK, "< Back"));
+            }
+            return list;
+        }
+        let per = (rows - 1 - usize::from(back)).max(1);
+        let pages = items.len().div_ceil(per);
+        let page = self.scroll % pages;
+        let mut list: Vec<Widget> = items.into_iter().skip(page * per).take(per).collect();
+        list.push(button(NEXT, format!("Page {}/{pages} >", page + 1)));
+        if back {
+            list.push(button(BACK, "< Back"));
+        }
+        list
+    }
+
+    /// Нажатие кнопки. Возвращает сообщение для уведомления.
+    pub fn select(&mut self, id: u32, cfg: &mut Config) -> Option<String> {
+        let open = |menu: &mut Menu, page| {
+            menu.page = page;
+            menu.scroll = 0;
+        };
+        match id {
+            0..GROUP => {
+                let m = *Module::ALL.get(id as usize)?;
+                cfg.toggle(m);
+                return Some(format!("{} {}", m.title(), if cfg.is_on(m) { "ON" } else { "OFF" }));
+            }
+            GROUP..CONFIGS => {
+                let i = (id - GROUP) as usize;
+                if i < Module::GROUPS.len() {
+                    open(self, Page::Group(i));
+                }
+            }
+            CONFIGS => open(self, Page::Configs),
+            SETTINGS => open(self, Page::Settings),
+            BACK => open(self, Page::Main),
+            NEXT => self.scroll += 1,
+            ALL_OFF => cfg.disable_all(),
+            _ if (SAVE + 1..=SAVE + SLOTS).contains(&id) => {
+                return cfg.save_profile(&format!("slot{}", id - SAVE)).ok();
+            }
+            _ if (LOAD + 1..=LOAD + SLOTS).contains(&id) => {
+                return cfg
+                    .load_profile(&format!("slot{}", id - LOAD))
+                    .map_or_else(Some, Some);
+            }
+            THEME => cfg.white = !cfg.white,
+            ALPHA => cfg.alpha = next(cfg.alpha as f32, &[0.0, 30.0, 50.0, 70.0, 85.0, 100.0]) as u32,
+            CROSS => {
+                let at = CROSSES.iter().position(|c| *c == cfg.cross).unwrap_or(0);
+                cfg.cross = CROSSES[(at + 1) % CROSSES.len()].into();
+            }
+            SIZE => cfg.size = next(cfg.size, &[2.0, 3.0, 4.0, 6.0, 8.0, 10.0]),
+            GAP => cfg.gap = next(cfg.gap, &[0.0, 2.0, 3.0, 5.0, 8.0]),
+            ZOOM => cfg.zoom = next(cfg.zoom, &[2.0, 3.0, 4.0, 6.0, 8.0]),
+            FOV => cfg.fov = next(cfg.fov, &[50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 110.0]),
+            _ => {
+                let i = id.checked_sub(PLACE)? as usize;
+                let place = cfg.places.get_mut(i)?;
+                *place = Anchor::ALL[(*place as usize + 1) % Anchor::ALL.len()];
             }
         }
         None
-    }
-
-    pub fn draw(&self, c: &mut Canvas, cfg: &Config, w: f32, h: f32) {
-        let (x, y) = Self::origin(w, h);
-        let (panel, ink, off, hover) = if cfg.white {
-            (0xF4F4_F4F4, 0x10_1010, 0xFFC4_C4C4, 0x1800_0000)
-        } else {
-            (0xF40C_0C0C, 0xF4_F4F4, 0xFF34_3434, 0x20FF_FFFF)
-        };
-        let solid = 0xFF00_0000 | ink;
-        let knob_on = 0xFF00_0000 | (ink ^ 0xFF_FFFF);
-        let over = self.hit(w, h);
-
-        c.text(x + 2.0, y - 15.0, "ROOTVISUALS", 0xFF_FFFF);
-        rounded(c, x + WIDTH - 16.0, y - 20.0, 16.0, 16.0, 5.0, panel);
-        c.text(x + WIDTH - 11.0, y - 16.0, "x", ink);
-
-        for (i, (name, modules)) in TABS.iter().enumerate() {
-            let col = x + i as f32 * (COLUMN + GAP);
-            rounded(c, col, y, COLUMN, HEIGHT, 7.0, panel);
-            c.text(col + (COLUMN - render::text_width(name)) / 2.0, y + 7.0, name, ink);
-            c.fill(col + 8.0, y + HEADER - 3.0, COLUMN - 16.0, 1.0, off);
-            for (j, module) in modules.iter().enumerate() {
-                let ry = y + HEADER + j as f32 * ROW;
-                if over == Some(Hit::Toggle(*module)) || (i == self.tab && j == self.row) {
-                    rounded(c, col + 3.0, ry, COLUMN - 6.0, ROW - 1.0, 4.0, hover);
-                }
-                let on = cfg.is_on(*module);
-                c.text(col + 8.0, ry + 4.0, module.title(), if on { ink } else { 0x80_8080 });
-                let sx = col + COLUMN - 26.0;
-                rounded(c, sx, ry + 3.0, 18.0, 9.0, 4.5, if on { solid } else { off });
-                let kx = if on { sx + 10.0 } else { sx + 1.0 };
-                let knob = if on { knob_on } else { solid };
-                rounded(c, kx, ry + 4.0, 7.0, 7.0, 3.5, knob);
-            }
-        }
-
-        rounded(c, x, y + HEIGHT + 6.0, COLUMN, 18.0, 6.0, panel);
-        let theme = if cfg.white { "Theme: White" } else { "Theme: Black" };
-        c.text(x + 8.0, y + HEIGHT + 11.0, theme, ink);
-
-        // Курсор: белый кружок в чёрной обводке.
-        let (cx, cy) = self.cursor;
-        rounded(c, cx - 3.5, cy - 3.5, 7.0, 7.0, 3.5, 0xFF00_0000);
-        rounded(c, cx - 2.5, cy - 2.5, 5.0, 5.0, 2.5, 0xFFFF_FFFF);
-    }
-}
-
-fn quad(c: &mut Canvas, x0: f32, x1: f32, y0: f32, x2: f32, x3: f32, y1: f32, color: u32) {
-    let p = |x, y| Point { x, y };
-    c.out.push(Shape::Quad(QuadShape {
-        corners: (p(x0, y0), p(x1, y0), p(x2, y1), p(x3, y1)),
-        color,
-    }));
-}
-
-/// Прямоугольник со скруглёнными углами из горизонтальных трапеций.
-fn rounded(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) {
-    // (высота от края, отступ сбоку) в долях радиуса.
-    const ARC: [(f32, f32); 4] = [(0.0, 1.0), (0.134, 0.5), (0.5, 0.134), (1.0, 0.0)];
-    for pair in ARC.windows(2) {
-        let ((ya, ia), (yb, ib)) = (pair[0], pair[1]);
-        let (ya, ia, yb, ib) = (ya * r, ia * r, yb * r, ib * r);
-        quad(c, x + ia, x + w - ia, y + ya, x + w - ib, x + ib, y + yb, color);
-        quad(c, x + ib, x + w - ib, y + h - yb, x + w - ia, x + ia, y + h - ya, color);
-    }
-    if h > 2.0 * r {
-        quad(c, x, x + w, y + r, x + w, x, y + h - r, color);
     }
 }
