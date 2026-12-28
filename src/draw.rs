@@ -47,8 +47,11 @@ impl Canvas {
     }
     /// Плашка с линией сверху.
     pub fn card(&mut self, x: f32, y: f32, w: f32, h: f32) {
-        self.fill(x, y, w, h, self.back);
-        self.fill(x, y, w, 1.0, 0xFF00_0000 | self.accent);
+        let back = self.back;
+        menu::rounded(self, x, y, w, h, back);
+        let accent = self.accent;
+        self.fill(x + 3.0, y, w - 6.0, 1.0, 0xFF00_0000 | accent);
+        self.fill(x + w / 4.0, y + 1.0, w / 2.0, 1.0, 0x6000_0000 | accent);
     }
 }
 
@@ -127,12 +130,20 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
     let fov = 2.0 * ((base.to_radians() / 2.0).tan() / zoom).atan().to_degrees();
     let camera = player.as_ref().map(|p| {
         let eye = [m.feet[0], m.feet[1] + m.eye, m.feet[2]];
-        let wall = (m.menu.view == 2)
-            .then(|| game::raycast(4.0))
-            .flatten()
-            .map(|hit| {
-                ((hit.x - eye[0]).powi(2) + (hit.y - eye[1]).powi(2) + (hit.z - eye[2]).powi(2)).sqrt()
-            });
+        let far = |x: f64, y: f64, z: f64| {
+            ((x - eye[0]).powi(2) + (y - eye[1]).powi(2) + (z - eye[2]).powi(2)).sqrt()
+        };
+        let wall = match m.menu.view {
+            2 => game::raycast(4.0).map(|hit| far(hit.x, hit.y, hit.z)),
+            // Сзади луч пустить нельзя: берём увиденные блоки.
+            1 => {
+                let (sy, cy) = f64::from(p.yaw).to_radians().sin_cos();
+                let (sp, cp) = f64::from(p.pitch).to_radians().sin_cos();
+                let back = [eye[0] + sy * cp * 4.0, eye[1] + sp * 4.0, eye[2] - cy * cp * 4.0];
+                m.blocks.hit(eye, back).map(|(at, ..)| far(at[0], at[1], at[2]))
+            }
+            _ => None,
+        };
         Camera::view(m.menu.view, eye, p.yaw, p.pitch, wall, fov, w, h)
     });
     screen(&mut c, m, w, h);
@@ -178,6 +189,14 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
             effects::orbit(&mut c, cfg, camera, at, time);
         }
         features::cosmetics(&mut c, cfg, camera, at, m.eye, p.yaw, m.menu.view != 0, time);
+        features::boxes(&mut c, cfg, camera, at, &m.ghosts, m.menu.view != 0, time);
+        let aim = cfg
+            .is_on(Module::AimPoint)
+            .then(|| game::raycast(64.0))
+            .flatten()
+            .map(|hit| [hit.x, hit.y, hit.z]);
+        features::ground(&mut c, cfg, camera, at, p.yaw, aim, &m.crumbs, time);
+        features::weather(&mut c, cfg, camera, at, time);
         if cfg.is_on(Module::Fireflies) {
             features::fireflies(&mut c, cfg, camera, at, time);
         }
@@ -211,6 +230,8 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
                 // На земле вертикальная скорость бросок не получает.
                 velocity: [m.velocity[0], if m.grounded { 0.0 } else { m.velocity[1] }, m.velocity[2]],
                 // Если смотришь вниз или на уступ — считаем до его высоты.
+                power: m.bow_power(),
+                blocks: &m.blocks,
                 ground: hit.as_ref().map_or(at[1], |hit| {
                     if hit.y < eye[1] - 0.5 { hit.y } else { at[1] }
                 }),
@@ -219,6 +240,7 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
             effects::trajectory(&mut c, camera, &throw, &item.id, rgb);
         }
     }
+    features::sky(&mut c, cfg, m.session, w, h);
     if cfg.is_on(Module::Stars) {
         let count = [20, 40, 80][cfg.opt(Module::Stars, "count")];
         features::stars(&mut c, count, m.session, w, h);
@@ -318,6 +340,22 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
     {
         let d = ((hit.x - p.x).powi(2) + (hit.y - p.y - EYE).powi(2) + (hit.z - p.z).powi(2)).sqrt();
         lines.push(format!("Look {d:.1}m"));
+    }
+    if cfg.is_on(Module::NightTimer)
+        && let Some(t) = game::get_clock()
+    {
+        // Ночь с 13000 до 23000 тиков.
+        let now = t.day_time % 24000;
+        let (name, left) = if (13000..23000).contains(&now) {
+            ("Day", 23000 - now)
+        } else {
+            ("Night", (13000 + 24000 - now) % 24000)
+        };
+        let s = left / 20;
+        lines.push(format!("{name} in {}:{:02}", s / 60, s % 60));
+    }
+    if cfg.is_on(Module::MaxSpeed) {
+        lines.push(format!("Max {:.1} b/s", m.max_speed));
     }
     if cfg.is_on(Module::Time) {
         let s = m.session as u64;
@@ -470,6 +508,25 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         c.text(x + 6.0, y + 4.0, &m.toast.0, ink);
     }
 
+    if cfg.is_on(Module::BridgeHelper)
+        && let Some(p) = &player
+        && p.pitch > 45.0
+    {
+        // Удобный угол для моста спиной вперёд.
+        let good = (75.0..=81.0).contains(&p.pitch);
+        let count = input::held().map_or(0, |i| i.count);
+        let text = format!("{:.1}°  x{count}", p.pitch);
+        let color = if good { 0xFF50_E070 } else { 0xFFFF_9530 };
+        c.text(cx + 12.0, cy + 8.0, &text, color);
+    }
+    if cfg.is_on(Module::VoidWarn)
+        && player.as_ref().is_some_and(|p| {
+            (p.dimension.ends_with("overworld") && p.y < -58.0) || (p.dimension.ends_with("the_end") && p.y < 40.0)
+        })
+        && (m.session * 4.0) as u32 % 2 == 0
+    {
+        c.text(cx - render::text_width("VOID!") / 2.0, cy - 60.0, "VOID!", 0xFFFF_4040);
+    }
     if cfg.is_on(Module::HpText)
         && let Some(p) = &player
     {
@@ -592,7 +649,10 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
                 break;
             }
             c.fill(x, y, tw + 8.0, 11.0, c.back);
-            c.fill(x + tw + 6.0, y, 2.0, 11.0, solid);
+            // Полоска переливается сверху вниз.
+            let glow = 0.65 + 0.35 * (m.session * 3.0 - row as f32 * 0.5).sin();
+            let bar = ((glow * 255.0) as u32) << 24 | c.accent;
+            c.fill(x + tw + 6.0, y, 2.0, 11.0, bar);
             c.text(x + 3.0, y + 2.0, name, ink);
         }
     }

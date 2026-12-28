@@ -1,4 +1,5 @@
 //! RootVisuals: визуалы для Horizon Android 0.7.8.
+mod blocks;
 mod config;
 mod draw;
 mod effects;
@@ -81,9 +82,27 @@ pub struct RootVisuals {
     sample: f32,
     /// Блок под прицелом на прошлом кадре: (блок, дистанция, yaw, pitch).
     aim: Option<([i32; 3], f64, f32, f32)>,
+    /// Увиденные блоки — для траектории.
+    pub blocks: blocks::Blocks,
+    /// Сколько секунд зажато использование.
+    use_time: f32,
+    pub crumbs: Vec<[f64; 3]>,
+    pub ghosts: Vec<[f64; 3]>,
+    ghost_wait: f32,
+    pub max_speed: f64,
+    rest: f32,
 }
 
 impl RootVisuals {
+    /// Сила выстрела из лука по времени натяжения; без натяжения — полная.
+    pub fn bow_power(&self) -> f64 {
+        if self.use_time <= 0.0 {
+            return 1.0;
+        }
+        let f = f64::from(self.use_time);
+        ((f * f + 2.0 * f) / 3.0).clamp(0.05, 1.0)
+    }
+
     pub fn notify(&mut self, text: String) {
         self.toast = (text, 2.5);
     }
@@ -364,6 +383,16 @@ impl Mod for RootVisuals {
             self.last_dy = dy;
             self.last_y = p.y;
             self.extra.health(p.health, at);
+            if !self.cfg.is_on(Module::Breadcrumbs) {
+                self.crumbs.clear();
+            } else if self.crumbs.last().is_none_or(|c| {
+                (0..3).map(|i| (c[i] - at[i]).powi(2)).sum::<f64>() > 2.25
+            }) {
+                if self.crumbs.len() >= 200 {
+                    self.crumbs.remove(0);
+                }
+                self.crumbs.push(at);
+            }
             if let Some((lx, lz)) = previous {
                 let step = (p.x - lx).hypot(p.z - lz);
                 // Телепорты не считаем.
@@ -390,6 +419,32 @@ impl Mod for RootVisuals {
             self.stopwatch += seconds;
         } else {
             self.stopwatch = 0.0;
+        }
+        if self.cfg.is_on(Module::Trajectory) || self.menu.view != 0 {
+            self.blocks.observe(self.eye);
+        }
+        self.max_speed = self.max_speed.max(self.speed);
+        if self.cfg.is_on(Module::BreakReminder) {
+            self.rest += seconds;
+            let minutes = [15.0, 30.0, 60.0][self.cfg.opt(Module::BreakReminder, "every")];
+            if self.rest >= minutes * 60.0 {
+                self.rest = 0.0;
+                self.toast = ("Пора сделать перерыв".into(), 8.0);
+            }
+        } else {
+            self.rest = 0.0;
+        }
+        if self.cfg.is_on(Module::Afterimage) {
+            self.ghost_wait += seconds;
+            if self.ghost_wait >= 0.09 {
+                self.ghost_wait = 0.0;
+                self.ghosts.push(self.feet);
+                if self.ghosts.len() > 5 {
+                    self.ghosts.remove(0);
+                }
+            }
+        } else {
+            self.ghosts.clear();
         }
         self.sample += seconds;
         if self.sample >= 0.1 {
@@ -451,6 +506,7 @@ impl Mod for RootVisuals {
                 self.effects.ripple();
             }
         }
+        self.use_time = if use_ && !self.menu.open { self.use_time + seconds } else { 0.0 };
         self.use_was_down = use_;
         if !self.menu.open {
             self.watch_blocks(attack, use_);

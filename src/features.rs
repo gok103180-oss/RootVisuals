@@ -36,58 +36,18 @@ pub fn cosmetics(
     time: f32,
 ) {
     let up = |y: f64| [feet[0], feet[1] + y, feet[2]];
-    let head = eye + 0.25;
     if third && cfg.is_on(Module::ChinaHat) {
-        let rgb = color(c, cfg, Module::ChinaHat, time);
-        let r = [0.42, 0.55, 0.75][cfg.opt(Module::ChinaHat, "size")];
-        let top = camera.project(up(head + 0.32));
-        let rim = |i: i32| {
-            let (sin, cos) = (f64::from(i) * TAU / 24.0).sin_cos();
-            camera.project([feet[0] + cos * r, feet[1] + head, feet[2] + sin * r])
-        };
-        for i in 0..24 {
-            if let (Some(t), Some(a), Some(b)) = (top, rim(i), rim(i + 1)) {
-                quad(c, [t, t, a, b], rgb | 0x6000_0000);
-                line(c, a, b, 1.5, rgb | 0xF000_0000);
-            }
-        }
+        hat(c, cfg, camera, up(eye + 0.14), time);
     }
     if third && cfg.is_on(Module::Halo) {
         let rgb = color(c, cfg, Module::Halo, time);
-        let bob = f64::from((time * 2.0).sin()) * 0.04;
-        ring(c, camera, up(head + 0.22 + bob), 0.3, 20, 3.0, rgb | 0x5000_0000);
-        ring(c, camera, up(head + 0.22 + bob), 0.3, 20, 1.0, rgb | 0xFF00_0000);
+        let bob = f64::from((time * 2.0).sin()) * 0.025;
+        // Макушка модели на 0.25 выше глаз.
+        let centre = up(eye + 0.36 + bob);
+        halo(c, camera, centre, rgb, time);
     }
     if third && cfg.is_on(Module::Wings) {
-        let rgb = color(c, cfg, Module::Wings, time);
-        let k = [0.7, 1.0, 1.4][cfg.opt(Module::Wings, "size")];
-        let (sin, cos) = f64::from(yaw).to_radians().sin_cos();
-        let flap = f64::from((time * 3.0).sin()) * 0.25 + 0.45;
-        // (вбок, вверх) по краю крыла.
-        const EDGE: [(f64, f64); 6] =
-            [(0.05, 1.3), (0.5, 1.75), (1.1, 1.85), (0.95, 1.35), (0.7, 1.0), (0.1, 1.05)];
-        for side in [-1.0, 1.0] {
-            let point = |(out, y): (f64, f64)| {
-                let across = out * k * f64::cos(flap) * side;
-                let back = 0.18 + out * k * f64::sin(flap);
-                camera.project([
-                    feet[0] + cos * across + sin * back,
-                    feet[1] + 1.3 + (y - 1.3) * k,
-                    feet[2] + sin * across - cos * back,
-                ])
-            };
-            let root = point(EDGE[0]);
-            for i in 1..5 {
-                if let (Some(r), Some(a), Some(b)) = (root, point(EDGE[i]), point(EDGE[i + 1])) {
-                    quad(c, [r, r, a, b], rgb | 0x5000_0000);
-                }
-            }
-            for i in 0..6 {
-                if let (Some(a), Some(b)) = (point(EDGE[i]), point(EDGE[(i + 1) % 6])) {
-                    line(c, a, b, 1.5, rgb | 0xE000_0000);
-                }
-            }
-        }
+        wings(c, cfg, camera, up(eye - 0.3), yaw, time);
     }
     if cfg.is_on(Module::AuraRings) {
         let rgb = color(c, cfg, Module::AuraRings, time);
@@ -160,5 +120,267 @@ pub fn graph(c: &mut Canvas, x: f32, y: f32, values: &[f32], label: &str) {
     let point = |i: usize| (x + 4.0 + i as f32 * step, y + 31.0 - values[i] / top * 16.0);
     for i in 1..values.len() {
         line(c, point(i - 1), point(i), 1.0, accent);
+    }
+}
+
+/// Свой хитбокс и силуэты позади на бегу.
+pub fn boxes(c: &mut Canvas, cfg: &Config, camera: &Camera, feet: [f64; 3], ghosts: &[[f64; 3]], third: bool, time: f32) {
+    let draw = |c: &mut Canvas, at: [f64; 3], argb: u32| {
+        let corner = |i: usize| {
+            [
+                at[0] + if i & 1 == 0 { -0.3 } else { 0.3 },
+                at[1] + if i & 2 == 0 { 0.0 } else { 1.8 },
+                at[2] + if i & 4 == 0 { -0.3 } else { 0.3 },
+            ]
+        };
+        for i in 0..8 {
+            for bit in [1, 2, 4] {
+                if i & bit == 0
+                    && let Some((a, b)) = camera.segment(corner(i), corner(i | bit))
+                {
+                    line(c, a, b, 1.0, argb);
+                }
+            }
+        }
+    };
+    if third && cfg.is_on(Module::Hitbox) {
+        let rgb = color(c, cfg, Module::Hitbox, time);
+        draw(c, feet, 0xFF00_0000 | rgb);
+    }
+    if cfg.is_on(Module::Afterimage) {
+        let rgb = color(c, cfg, Module::Afterimage, time);
+        let count = ghosts.len();
+        for (i, at) in ghosts.iter().enumerate() {
+            if (at[0] - feet[0]).hypot(at[2] - feet[2]) > 0.6 {
+                draw(c, *at, rgb | ((200 * (i + 1) / count) as u32) << 24);
+            }
+        }
+    }
+}
+
+/// Круг удара, стрелка взгляда, точка прицела и пройденный путь.
+pub fn ground(
+    c: &mut Canvas,
+    cfg: &Config,
+    camera: &Camera,
+    feet: [f64; 3],
+    yaw: f32,
+    aim: Option<[f64; 3]>,
+    crumbs: &[[f64; 3]],
+    time: f32,
+) {
+    let segment = |c: &mut Canvas, a: [f64; 3], b: [f64; 3], width: f32, argb: u32| {
+        if let Some((a, b)) = camera.segment(a, b) {
+            line(c, a, b, width, argb);
+        }
+    };
+    if cfg.is_on(Module::ReachCircle) {
+        let rgb = color(c, cfg, Module::ReachCircle, time);
+        ring(c, camera, [feet[0], feet[1] + 0.05, feet[2]], 3.0, 40, 1.5, rgb | 0xB000_0000);
+    }
+    if cfg.is_on(Module::LookArrow) {
+        let rgb = 0xE000_0000 | color(c, cfg, Module::LookArrow, time);
+        let (sin, cos) = f64::from(yaw).to_radians().sin_cos();
+        // (вперёд, вбок)
+        let at = |f: f64, s: f64| [feet[0] - sin * f + cos * s, feet[1] + 0.05, feet[2] + cos * f + sin * s];
+        segment(c, at(0.8, 0.0), at(2.2, 0.0), 2.0, rgb);
+        segment(c, at(2.2, 0.0), at(1.8, 0.3), 2.0, rgb);
+        segment(c, at(2.2, 0.0), at(1.8, -0.3), 2.0, rgb);
+    }
+    if cfg.is_on(Module::AimPoint)
+        && let Some(p) = aim
+    {
+        let rgb = 0xFF00_0000 | color(c, cfg, Module::AimPoint, time);
+        for axis in 0..3 {
+            let (mut a, mut b) = (p, p);
+            a[axis] -= 0.15;
+            b[axis] += 0.15;
+            segment(c, a, b, 1.5, rgb);
+        }
+    }
+    if cfg.is_on(Module::Breadcrumbs) {
+        let rgb = color(c, cfg, Module::Breadcrumbs, time);
+        for pair in crumbs.windows(2) {
+            let [a, b] = [pair[0], pair[1]];
+            // Разрыв после телепорта не соединяем.
+            let near = (a[0] - b[0]).hypot(a[2] - b[2]) < 6.0;
+            if near && (b[0] - feet[0]).hypot(b[2] - feet[2]) < 48.0 {
+                segment(c, [a[0], a[1] + 0.15, a[2]], [b[0], b[1] + 0.15, b[2]], 2.0, rgb | 0xC000_0000);
+            }
+        }
+    }
+}
+
+/// Дождь, лепестки и пузыри вокруг игрока.
+pub fn weather(c: &mut Canvas, cfg: &Config, camera: &Camera, at: [f64; 3], time: f32) {
+    let t = f64::from(time);
+    for (module, counts) in [
+        (Module::Rain, [40, 80, 140]),
+        (Module::Sakura, [20, 40, 80]),
+        (Module::Bubbles, [15, 30, 60]),
+    ] {
+        if !cfg.is_on(module) {
+            continue;
+        }
+        let rgb = color(c, cfg, module, time);
+        for i in 0..counts[cfg.opt(module, "count")] {
+            let seed = f64::from(i) * 9.417 + f64::from(module as u32);
+            let rand = |k: f64| ((seed + k).sin() * 43758.5453).rem_euclid(1.0);
+            let wrap = |base: f64, centre: f64| (base - centre + 8.0).rem_euclid(16.0) - 8.0 + centre;
+            let (x, z) = (wrap(rand(1.0) * 16.0, at[0]), wrap(rand(3.0) * 16.0, at[2]));
+            let y = |speed: f64| at[1] - 1.0 + (rand(2.0) * 7.0 + t * speed).rem_euclid(7.0);
+            match module {
+                Module::Rain => {
+                    let y = y(-9.0);
+                    if let Some((a, b)) = camera.segment([x, y, z], [x, y + 0.5, z]) {
+                        line(c, a, b, 1.0, rgb | 0x9000_0000);
+                    }
+                }
+                Module::Sakura => {
+                    let sway = (t * 1.5 + seed).sin() * 0.4;
+                    if let Some((px, py)) = camera.project([x + sway, y(-0.6), z]) {
+                        let turn = (t * 3.0 + seed).sin().abs() as f32;
+                        c.fill(px, py, 1.0 + turn * 2.0, 2.0, rgb | 0xD000_0000);
+                    }
+                }
+                _ => {
+                    if let Some((px, py)) = camera.project([x, y(0.8), z]) {
+                        let argb = rgb | 0xB000_0000;
+                        c.fill(px - 1.0, py - 2.0, 3.0, 1.0, argb);
+                        c.fill(px - 1.0, py + 2.0, 3.0, 1.0, argb);
+                        c.fill(px - 2.0, py - 1.0, 1.0, 3.0, argb);
+                        c.fill(px + 2.0, py - 1.0, 1.0, 3.0, argb);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Сияние сверху и цифровой дождь по краям.
+pub fn sky(c: &mut Canvas, cfg: &Config, time: f32, w: f32, h: f32) {
+    if cfg.is_on(Module::Aurora) {
+        let rgb = color(c, cfg, Module::Aurora, time);
+        let step = w / 32.0;
+        for i in 0..32 {
+            let x = i as f32 * step;
+            let wave = (time * 0.9 + i as f32 * 0.35).sin() + (time * 0.5 - i as f32 * 0.2).sin();
+            let tall = 14.0 + wave * 6.0;
+            for band in 0..3 {
+                let part = tall / 3.0;
+                c.fill(x, band as f32 * part, step, part, rgb | ((60 - band * 20) as u32) << 24);
+            }
+        }
+    }
+    if cfg.is_on(Module::Matrix) {
+        let rgb = color(c, cfg, Module::Matrix, time);
+        for column in 0..8 {
+            let x = if column < 4 { 3.0 + column as f32 * 9.0 } else { w - 9.0 - (column - 4) as f32 * 9.0 };
+            let speed = 40.0 + (column * 37 % 50) as f32;
+            let head = (time * speed + column as f32 * 83.0) % (h + 60.0);
+            for k in 0..6 {
+                let y = head - k as f32 * 9.0;
+                if y > -9.0 && y < h {
+                    let digit = if (column + k + (time * 6.0) as usize) % 3 == 0 { "1" } else { "0" };
+                    c.text(x, y, digit, rgb | ((230 - k * 35) as u32) << 24);
+                }
+            }
+        }
+    }
+}
+
+/// Шляпа: конус из долек разной яркости с ободком.
+fn hat(c: &mut Canvas, cfg: &Config, camera: &Camera, centre: [f64; 3], time: f32) {
+    let rgb = color(c, cfg, Module::ChinaHat, time);
+    let r = [0.38, 0.5, 0.66][cfg.opt(Module::ChinaHat, "size")];
+    let Some(top) = camera.project([centre[0], centre[1] + r * 0.55, centre[2]]) else { return };
+    let rim = |i: i32| {
+        let (sin, cos) = (f64::from(i) * TAU / 32.0).sin_cos();
+        camera.project([centre[0] + cos * r, centre[1], centre[2] + sin * r])
+    };
+    for i in 0..32 {
+        if let (Some(a), Some(b)) = (rim(i), rim(i + 1)) {
+            // Свет бежит по кругу.
+            let light = (f64::from(i) * TAU / 32.0 - f64::from(time) * 2.0).cos() * 0.5 + 0.5;
+            let alpha = 60 + (light * 90.0) as u32;
+            quad(c, [top, top, a, b], rgb | alpha << 24);
+            line(c, a, b, 3.0, rgb | 0x5000_0000);
+            line(c, a, b, 1.0, rgb | 0xFF00_0000);
+        }
+    }
+}
+
+/// Нимб: светящееся кольцо с бегущим бликом.
+fn halo(c: &mut Canvas, camera: &Camera, centre: [f64; 3], rgb: u32, time: f32) {
+    let point = |i: i32| {
+        let (sin, cos) = (f64::from(i) * TAU / 28.0).sin_cos();
+        camera.project([centre[0] + cos * 0.27, centre[1], centre[2] + sin * 0.27])
+    };
+    for i in 0..28 {
+        if let (Some(a), Some(b)) = (point(i), point(i + 1)) {
+            let shine = (f64::from(i) * TAU / 28.0 - f64::from(time) * 3.0).cos().max(0.0).powi(4);
+            line(c, a, b, 6.0, rgb | 0x3000_0000);
+            line(c, a, b, 2.5, rgb | 0xE000_0000);
+            line(c, a, b, 1.0, 0x00FF_FFFF | ((90.0 + shine * 165.0) as u32) << 24);
+        }
+    }
+}
+
+/// Крылья из перьев: дуга-кость от лопаток, под ней перья двух слоёв.
+fn wings(c: &mut Canvas, cfg: &Config, camera: &Camera, root: [f64; 3], yaw: f32, time: f32) {
+    let rgb = color(c, cfg, Module::Wings, time);
+    let k = [0.7, 0.9, 1.2][cfg.opt(Module::Wings, "size")];
+    let (sin, cos) = f64::from(yaw).to_radians().sin_cos();
+    // Взмах: крылья складываются назад и чуть поднимаются.
+    let beat = f64::from((time * 2.6).sin());
+    let fold = 0.5 + beat * 0.28;
+    // Кость в плоскости крыла: (вбок, вверх), кривая Безье.
+    let bone = |t: f64| {
+        let u = 1.0 - t;
+        let out = 2.0 * u * t * 0.55 + t * t * 1.3;
+        let up = 2.0 * u * t * 0.75 + t * t * (0.2 + beat * 0.12);
+        (out, up)
+    };
+    for side in [-1.0, 1.0] {
+        let point = |(out, up): (f64, f64)| {
+            let across = (0.08 + out * k * fold.cos()) * side;
+            let back = 0.17 + out * k * fold.sin();
+            camera.seen([
+                root[0] + cos * across + sin * back,
+                root[1] + up * k,
+                root[2] + sin * across - cos * back,
+            ])
+        };
+        // (число перьев, длина, непрозрачность): длинные снизу, короткие сверху.
+        for (count, length, alpha) in [(11, 1.0, 0x78_u32), (9, 0.5, 0xC0)] {
+            for j in 0..count {
+                let t = f64::from(j) / f64::from(count - 1);
+                // От «вниз» у спины до «вбок» на конце.
+                let angle = -1.62 + t * t * 1.35;
+                let long = length * (0.38 + 0.5 * t);
+                let (dy, dx) = angle.sin_cos();
+                let base = bone(t * 0.96);
+                let tip = (base.0 + dx * long, base.1 + dy * long);
+                let near = bone((t - 0.07).max(0.0));
+                let wide = bone((t + 0.07).min(1.0));
+                let mid = (wide.0 + dx * long * 0.65, wide.1 + dy * long * 0.65);
+                if let (Some(a), Some(b), Some(m), Some(e)) =
+                    (point(near), point(wide), point(mid), point(tip))
+                {
+                    // Чередование яркости отделяет перья друг от друга.
+                    let shade = if j % 2 == 0 { alpha } else { alpha * 3 / 4 };
+                    quad(c, [a, b, m, e], rgb | shade << 24);
+                    line(c, m, e, 1.0, rgb | 0xF000_0000);
+                }
+            }
+        }
+        for i in 0..10 {
+            let (a, b) = (bone(f64::from(i) / 10.0), bone(f64::from(i + 1) / 10.0));
+            if let (Some(a), Some(b)) = (point(a), point(b)) {
+                line(c, a, b, 5.0, rgb | 0x4000_0000);
+                line(c, a, b, 2.0, rgb | 0xFF00_0000);
+                line(c, a, b, 0.8, 0xD0FF_FFFF);
+            }
+        }
     }
 }

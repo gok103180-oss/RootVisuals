@@ -1,5 +1,6 @@
 //! Эффекты: кольцо прыжка и след (3D-точки, спроецированные на HUD), частицы удара.
 use crate::{
+    blocks::Blocks,
     config::{Config, Module},
     draw::Canvas,
     options,
@@ -245,6 +246,8 @@ impl Effects {
                 };
                 for i in 0..32 {
                     if let Some((a, b)) = camera.segment(point(i), point(i + 1)) {
+                        // Мягкое свечение под яркой линией.
+                        line(c, a, b, 6.0, color & 0x00FF_FFFF | (color >> 26) << 24);
                         line(c, a, b, 2.0, color);
                     }
                 }
@@ -318,6 +321,8 @@ pub struct Camera {
     centre: (f64, f64),
     /// Где на экране модель игрока (x0, y0, x1, y1, глубина) в режиме F5.
     mask: Option<(f32, f32, f32, f32, f64)>,
+    /// Камера перед лицом: всё, что за спиной, закрыто моделью.
+    front: bool,
 }
 
 impl Camera {
@@ -333,6 +338,7 @@ impl Camera {
             scale: f64::from(h) / 2.0 / (f64::from(fov).to_radians() / 2.0).tan(),
             centre: (f64::from(w) / 2.0, f64::from(h) / 2.0),
             mask: None,
+            front: false,
         }
     }
     /// Камера с учётом F5: в 4 блоках за спиной или перед лицом.
@@ -350,13 +356,16 @@ impl Camera {
             return Camera::new(eye, yaw, pitch, fov, w, h);
         }
         let look = Camera::new(eye, yaw, pitch, fov, w, h).forward;
+        // Игра придвигает камеру, если сзади или спереди стена.
+        let reach = wall.map_or(4.0, |d| (d - 0.2).clamp(0.3, 4.0));
         let (distance, yaw, pitch) = if view == 1 {
-            (-4.0, yaw, pitch)
+            (-reach, yaw, pitch)
         } else {
-            (wall.map_or(4.0, |d| (d - 0.2).clamp(0.3, 4.0)), yaw + 180.0, -pitch)
+            (reach, yaw + 180.0, -pitch)
         };
         let at = std::array::from_fn(|i| eye[i] + look[i] * distance);
         let mut camera = Camera::new(at, yaw, pitch, fov, w, h);
+        camera.front = view == 2;
         // Прямоугольник вокруг модели: то, что за ней, не рисуем.
         let feet = [eye[0], eye[1] - EYE, eye[2]];
         let head = [eye[0], eye[1] + 0.25, eye[2]];
@@ -372,6 +381,21 @@ impl Camera {
             ));
         }
         camera
+    }
+    /// Точка на экране, если она не за спиной модели (вид спереди).
+    pub fn seen(&self, p: [f64; 3]) -> Option<(f32, f32)> {
+        let at = self.project(p)?;
+        if let Some((x0, y0, x1, y1, depth)) = self.mask
+            && self.front
+            && self.depth(p) > depth + 0.05
+            && at.0 > x0
+            && at.0 < x1
+            && at.1 > y0
+            && at.1 < y1
+        {
+            return None;
+        }
+        Some(at)
     }
     /// Ближе ли точка к камере по горизонтали, чем `radius`.
     pub fn near(&self, p: [f64; 3], radius: f64) -> bool {
@@ -590,90 +614,105 @@ pub fn block_faces(c: &mut Canvas, camera: &Camera, block: [i32; 3], color: u32)
     }
 }
 
-/// Дуга полёта предмета. Мод видит только блок по взгляду, поэтому точка
-/// падения считается на его высоте (или на уровне ног), стены не учитываются.
-pub struct Throw {
+/// Дуга полёта предмета. Стены берутся из увиденных блоков (см. blocks.rs),
+/// а где их нет — уровень `ground`.
+pub struct Throw<'a> {
     pub eye: [f64; 3],
     pub yaw: f32,
     pub pitch: f32,
     /// Скорость игрока, блоков за тик: бросок её наследует.
     pub velocity: [f64; 3],
     pub ground: f64,
+    /// Натяжение лука, 0..1.
+    pub power: f64,
+    pub blocks: &'a Blocks,
 }
 
 pub fn trajectory(c: &mut Canvas, camera: &Camera, throw: &Throw, item: &str, rgb: u32) {
-    // (скорость, гравитация)
-    let (speed, gravity) = match item.rsplit(':').next().unwrap_or("") {
-        "bow" => (3.0, 0.05),
-        "crossbow" => (3.15, 0.05),
-        "trident" => (2.5, 0.05),
-        "ender_pearl" | "snowball" | "egg" => (1.5, 0.03),
-        "wind_charge" => (1.5, 0.0),
-        "splash_potion" | "lingering_potion" => (0.5, 0.05),
-        "experience_bottle" => (0.7, 0.07),
+    // (скорость, гравитация, поправка угла: зелья кидаются выше прицела)
+    let (speed, gravity, lift): (f64, f64, f64) = match item.rsplit(':').next().unwrap_or("") {
+        "bow" => (3.0 * throw.power, 0.05, 0.0),
+        "crossbow" => (3.15, 0.05, 0.0),
+        "trident" => (2.5, 0.05, 0.0),
+        "ender_pearl" | "snowball" | "egg" => (1.5, 0.03, 0.0),
+        "wind_charge" => (1.5, 0.0, 0.0),
+        "splash_potion" | "lingering_potion" => (0.5, 0.05, -20.0),
+        "experience_bottle" => (0.7, 0.07, -20.0),
         _ => return,
     };
-    let arrow = speed >= 2.5;
+    let arrow = matches!(item.rsplit(':').next(), Some("bow" | "crossbow" | "trident"));
     let (sy, cy) = f64::from(throw.yaw).to_radians().sin_cos();
-    let (sp, cp) = f64::from(throw.pitch).to_radians().sin_cos();
-    let mut v = [-sy * cp * speed, -sp * speed, cy * cp * speed];
-    for (part, own) in v.iter_mut().zip(throw.velocity) {
-        *part += own;
+    let pitch = f64::from(throw.pitch);
+    let flat = pitch.to_radians().cos();
+    let mut dir = [-sy * flat, -(pitch + lift).to_radians().sin(), cy * flat];
+    let length = dir.iter().map(|d| d * d).sum::<f64>().sqrt();
+    for d in &mut dir {
+        *d /= length;
     }
+    let mut v = [0, 1, 2].map(|i| dir[i] * speed + throw.velocity[i]);
     let mut p = [throw.eye[0], throw.eye[1] - 0.1, throw.eye[2]];
     // Начало рисуется от руки и за несколько тиков сходится с настоящим путём,
     // иначе от первого лица дуга сливается в точку.
     let hand = [-cy * 0.35, -0.3, -sy * 0.35];
-    let shown = |p: [f64; 3], tick: u32| {
-        let k = (1.0 - f64::from(tick) / 14.0).max(0.0);
+    let shown = |p: [f64; 3], tick: f64| {
+        let k = (1.0 - tick / 14.0).max(0.0);
         [p[0] + hand[0] * k, p[1] + hand[1] * k, p[2] + hand[2] * k]
     };
-    let mut last = shown(p, 0);
+    let mut last = shown(p, 0.0);
+    // (точка, тик, ось поверхности, блок)
     let mut landing = None;
-    for tick in 1..=140 {
+    for tick in 1..=160 {
         // Порядок как в игре: у стрел и трезубца сначала перемещение,
         // у бросаемых предметов — гравитация и сопротивление.
         let old = p;
-        if arrow {
-            for i in 0..3 {
-                p[i] += v[i];
-            }
-        }
         if !arrow {
             v[1] -= gravity;
-        }
-        for part in &mut v {
-            *part *= 0.99;
-        }
-        if arrow {
-            v[1] -= gravity;
-        } else {
-            for i in 0..3 {
-                p[i] += v[i];
+            for part in &mut v {
+                *part *= 0.99;
             }
         }
-        let hit = v[1] < 0.0 && p[1] <= throw.ground;
-        if hit {
+        for i in 0..3 {
+            p[i] += v[i];
+        }
+        if arrow {
+            for part in &mut v {
+                *part *= 0.99;
+            }
+            v[1] -= gravity;
+        }
+        if let Some((at, axis, block)) = throw.blocks.hit(old, p) {
+            p = at;
+            landing = Some((p, tick, axis, Some(block)));
+        } else if p[1] <= throw.ground && old[1] > throw.ground {
             let t = (old[1] - throw.ground) / (old[1] - p[1]).max(1e-6);
             p = [0, 1, 2].map(|i| old[i] + (p[i] - old[i]) * t.clamp(0.0, 1.0));
+            landing = Some((p, tick, 1, None));
         }
-        let next = shown(p, tick);
+        let next = shown(p, f64::from(tick));
         if let Some((a, b)) = camera.segment(last, next) {
             line(c, a, b, 4.0, rgb | 0x4000_0000);
             line(c, a, b, 1.5, rgb | 0xFF00_0000);
         }
         last = next;
-        if hit {
-            landing = Some((p, tick));
+        if landing.is_some() {
             break;
         }
     }
-    let Some((at, ticks)) = landing else { return };
+    let Some((at, ticks, axis, block)) = landing else { return };
+    if let Some(block) = block {
+        block_faces(c, camera, block, rgb | 0x3000_0000);
+        block_box(c, camera, block, 1.0, rgb | 0xC000_0000);
+    }
+    // Круг лежит на той грани, в которую прилетит предмет.
+    let (u, w) = ((axis + 1) % 3, (axis + 2) % 3);
     let point = |i: i32, r: f64| {
         let (sin, cos) = (f64::from(i) * std::f64::consts::TAU / 24.0).sin_cos();
-        [at[0] + cos * r, at[1] + 0.03, at[2] + sin * r]
+        let mut p = at;
+        p[u] += cos * r;
+        p[w] += sin * r;
+        p
     };
-    for r in [0.25, 0.6] {
+    for r in [0.2, 0.5] {
         for i in 0..24 {
             if let Some((a, b)) = camera.segment(point(i, r), point(i + 1, r)) {
                 line(c, a, b, 2.0, rgb | 0xFF00_0000);

@@ -51,6 +51,9 @@ modules! {
         Wings "wings" "Wings" "Крылья (видно в F5)",
         AuraRings "rings" "Aura Rings" "Кольца вокруг тела",
         Spiral "spiral" "Spiral" "Спираль вокруг тебя",
+        Afterimage "ghost" "Afterimage" "Силуэты позади на бегу",
+        Hitbox "hitbox" "My Hitbox" "Свой хитбокс (F5)",
+        LookArrow "arrow" "Look Arrow" "Стрелка взгляда на земле",
     }
     "WORLD": {
         BlockOverlay "overlay" "BlockOverlay" "Подсветка блока",
@@ -64,6 +67,12 @@ modules! {
         TimeChanger "timechange" "TimeChanger" "Смена времени",
         NightVision "night" "NightVision" "Нужны читы",
         FarTerrain "far" "Far Terrain" "Дальний ландшафт",
+        Breadcrumbs "crumbs" "Breadcrumbs" "Твой путь, чтобы не заблудиться",
+        Rain "rain" "Rain" "Свой дождь",
+        Sakura "sakura" "Sakura" "Лепестки",
+        Bubbles "bubbles" "Bubbles" "Пузыри вверх",
+        AimPoint "aim" "Aim Point" "Точка, куда смотришь",
+        ReachCircle "reachring" "Reach Circle" "Круг дистанции удара",
     }
     "SCREEN": {
         Damage "damage" "Damage FX" "Вспышка урона",
@@ -75,6 +84,8 @@ modules! {
         Cinema "cinema" "Cinema Bars" "Киношные полосы",
         SpeedLines "lines" "Speed Lines" "Линии скорости",
         Hotbar "hotbar" "Hotbar Line" "Полоска над хотбаром",
+        Aurora "aurora" "Aurora" "Сияние сверху экрана",
+        Matrix "matrix" "Matrix" "Цифровой дождь по краям",
     }
     "HUD": {
         Watermark "watermark" "Watermark" "Название в углу",
@@ -109,6 +120,8 @@ modules! {
         FallDistance "fall" "Fall Height" "Высота падения",
         Stopwatch "stopwatch" "Stopwatch" "Секундомер: выкл сбрасывает",
         Reach "reach" "Distance" "Дистанция до блока",
+        NightTimer "nighttimer" "Night Timer" "Сколько до ночи или утра",
+        MaxSpeed "maxspeed" "Max Speed" "Рекорд скорости",
     }
     "UTILITY": {
         Waypoint "waypoint" "Waypoints" "Метки на блоках (B)",
@@ -120,6 +133,9 @@ modules! {
         Notify "notify" "Notify" "Уведомления",
         ChatAlert "chatalert" "Chat Alert" "Твой ник в чате",
         Streamer "streamer" "Streamer" "Прячет координаты",
+        BreakReminder "rest" "Rest Reminder" "Напоминает отдохнуть",
+        VoidWarn "void" "Void Warn" "Близко бездна",
+        BridgeHelper "bridge" "Bridge Help" "Угол и блоки для моста",
     }
 }
 
