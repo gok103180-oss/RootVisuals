@@ -89,24 +89,36 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
     let ink = c.ink;
     let solid = 0xFF00_0000 | ink;
 
+    if m.menu.open {
+        m.menu.draw(&mut c, cfg, w, h);
+        return c.out;
+    }
+
     let zoom = if m.zooming { cfg.zoom } else { 1.0 };
-    let fov = 2.0 * ((cfg.fov.to_radians() / 2.0).tan() / zoom).atan().to_degrees();
+    let base = (cfg.fov * m.fov_mod).min(140.0);
+    let fov = 2.0 * ((base.to_radians() / 2.0).tan() / zoom).atan().to_degrees();
+    let camera = player.as_ref().map(|p| {
+        let eye = [m.feet[0], m.feet[1] + m.eye, m.feet[2]];
+        Camera::new(eye, p.yaw, p.pitch, fov, w, h)
+    });
     screen(&mut c, m, w, h);
     m.extra.overlay(&mut c, |md| cfg.is_on(md), w, h);
-    m.effects.draw(&mut c, |md| cfg.is_on(md), fov, w, h);
+    m.effects.draw(&mut c, |md| cfg.is_on(md), camera.as_ref(), w, h);
+    if cfg.is_on(Module::SpeedLines) {
+        effects::speed_lines(&mut c, m.speed, m.session, w, h);
+    }
 
-    if let Some(p) = &player {
-        let at = [p.x, p.y, p.z];
-        let camera = Camera::new([p.x, p.y + EYE, p.z], p.yaw, p.pitch, fov, w, h);
+    if let (Some(p), Some(camera)) = (&player, &camera) {
+        let at = m.feet;
         if cfg.is_on(Module::DeathPoint)
             && let Some(death) = m.extra.death
         {
-            m.extra.marker(&mut c, &camera, death, at, "Death");
+            m.extra.marker(&mut c, camera, death, at, "Death");
         }
         if cfg.is_on(Module::Waypoint)
             && let Some(point) = m.extra.waypoint
         {
-            m.extra.marker(&mut c, &camera, point, at, "Point");
+            m.extra.marker(&mut c, camera, point, at, "Point");
         }
         if cfg.is_on(Module::Compass) {
             m.extra.compass(&mut c, p.yaw, w);
@@ -118,18 +130,24 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
                 }
             }
         }
+        if cfg.is_on(Module::Orbit) {
+            effects::orbit(&mut c, camera, at, m.session);
+        }
+        if cfg.is_on(Module::ChunkBorder) {
+            effects::chunk_border(&mut c, camera, at);
+        }
         if cfg.is_on(Module::WorldParticles) {
-            effects::world_particles(&mut c, &camera, at, m.session);
+            effects::world_particles(&mut c, camera, at, m.session);
         }
         if cfg.is_on(Module::BlockOverlay)
             && let Some(hit) = game::raycast(5.0)
         {
-            effects::block_box(&mut c, &camera, [hit.block_x, hit.block_y, hit.block_z]);
+            effects::block_box(&mut c, camera, [hit.block_x, hit.block_y, hit.block_z]);
         }
         if cfg.is_on(Module::Trajectory)
             && let Some(item) = input::held()
         {
-            effects::trajectory(&mut c, &camera, [p.x, p.y + EYE, p.z], p.yaw, p.pitch, &item.id);
+            effects::trajectory(&mut c, camera, [at[0], at[1] + m.eye, at[2]], p.yaw, p.pitch, &item.id);
         }
     }
 

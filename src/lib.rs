@@ -10,7 +10,6 @@ use horizon_mod_sdk::{
     Mod, Registration, command, game,
     input::{self, Event},
     render::{self, Corner, FarTerrain, Minimap, Zoom},
-    ui::{self, Screen},
 };
 
 const KEYS: [(&str, &str, &str); 3] = [
@@ -23,7 +22,15 @@ const KEYS: [(&str, &str, &str); 3] = [
 pub struct RootVisuals {
     pub cfg: Config,
     pub menu: menu::Menu,
-    screen_open: bool,
+    /// Плавная позиция ног: игра отдаёт её только 20 раз в секунду.
+    pub feet: [f64; 3],
+    from: [f64; 3],
+    to: [f64; 3],
+    lerp: f32,
+    /// Высота глаз и множитель FOV при беге, тоже плавные.
+    pub eye: f64,
+    pub fov_mod: f32,
+    air: bool,
     /// Уведомление и сколько секунд ему осталось.
     pub toast: (String, f32),
     night_applied: bool,
@@ -49,14 +56,6 @@ pub struct RootVisuals {
 }
 
 impl RootVisuals {
-    fn open_screen(&mut self) {
-        self.screen_open = true;
-        ui::open_screen(&Screen {
-            title: self.menu.title(),
-            widgets: self.menu.widgets(&self.cfg),
-        });
-    }
-
     pub fn notify(&mut self, text: String) {
         self.toast = (text, 2.5);
     }
@@ -76,9 +75,9 @@ impl RootVisuals {
             reduced: true,
         }));
         if !self.cfg.is_on(Module::Zoom) {
-            self.set_zoom(false);
+            self.zooming = false;
         }
-        ui::set_settings(&self.menu.widgets(&self.cfg));
+        self.update_zoom();
     }
 
     fn set_waypoint(&mut self) -> Result<String, String> {
@@ -103,21 +102,81 @@ impl RootVisuals {
 
     fn set_zoom(&mut self, on: bool) {
         self.zooming = on;
-        let factor = if on { self.cfg.zoom } else { 1.0 };
+        self.update_zoom();
+    }
+
+    /// Пока открыто меню, камера почти стоит: взгляд двигает только курсор.
+    fn update_zoom(&self) {
+        let (factor, smooth, turn) = if self.menu.open {
+            (1.001, false, menu::TURN)
+        } else if self.zooming {
+            (self.cfg.zoom, true, 1.0 / self.cfg.zoom)
+        } else {
+            (1.0, false, 1.0)
+        };
         render::set_zoom(Zoom {
             factor,
-            smooth: true,
-            turn: 1.0 / factor,
+            smooth,
+            turn,
         });
+    }
+
+    fn set_menu(&mut self, open: bool) {
+        let (w, h) = render::gui_size();
+        if open {
+            self.menu.show(w, h);
+        } else {
+            self.menu.open = false;
+        }
+        self.update_zoom();
+    }
+
+    fn click(&mut self) {
+        let (w, h) = render::gui_size();
+        let before = self.cfg.clone_state();
+        match self.menu.click(&mut self.cfg, w, h) {
+            menu::Click::Close => self.set_menu(false),
+            menu::Click::Message(text) => {
+                if self.cfg.is_on(Module::Notify) {
+                    self.notify(text);
+                }
+            }
+            menu::Click::None => {}
+        }
+        if before != self.cfg.clone_state() {
+            self.apply();
+        }
+    }
+
+    /// Сглаживает позицию между тиками.
+    fn smooth(&mut self, seconds: f32) {
+        let Some(p) = game::get_player() else { return };
+        let now = [p.x, p.y, p.z];
+        if now != self.to {
+            let jump = (0..3).any(|i| (now[i] - self.to[i]).abs() > 8.0);
+            self.from = if jump { now } else { self.feet };
+            self.to = now;
+            self.lerp = 0.0;
+        }
+        self.lerp = (self.lerp + seconds * 20.0).min(1.0);
+        for i in 0..3 {
+            self.feet[i] = self.from[i] + (self.to[i] - self.from[i]) * f64::from(self.lerp);
+        }
+        let k = (seconds * 14.0).min(1.0);
+        let sneak = input::mapping("key.sneak").is_some_and(|m| m.down);
+        let eye = if sneak { 1.27 } else { effects::EYE };
+        self.eye += (eye - self.eye) * f64::from(k);
+        let fov = if self.speed > 4.8 { 1.15 } else { 1.0 };
+        self.fov_mod += (fov - self.fov_mod) * k;
     }
 
     fn key(&mut self, name: &str) {
         match name {
             "menu" => {
-                self.menu.home();
-                self.open_screen();
+                let open = !self.menu.open;
+                self.set_menu(open);
             }
-            "zoom" if self.cfg.is_on(Module::Zoom) => self.set_zoom(true),
+            "zoom" if self.cfg.is_on(Module::Zoom) && !self.menu.open => self.set_zoom(true),
             "wp" if self.cfg.is_on(Module::Waypoint) => {
                 let text = self.set_waypoint().unwrap_or_else(|e| e);
                 self.notify(text);
@@ -131,6 +190,8 @@ impl Mod for RootVisuals {
     fn init() -> Result<(Self, Registration), String> {
         let mut m = RootVisuals {
             cfg: Config::load(),
+            eye: effects::EYE,
+            fov_mod: 1.0,
             ..Default::default()
         };
         for (name, title, key) in KEYS {
@@ -163,8 +224,18 @@ impl Mod for RootVisuals {
                     self.extra.distance += step;
                 }
             }
+            let at = [p.x, p.y, p.z];
             if self.cfg.is_on(Module::Trail) {
-                self.effects.step_to([p.x, p.y, p.z]);
+                self.effects.step_to(at);
+            }
+            if self.cfg.is_on(Module::Footprints) && self.grounded {
+                self.effects.footprint(at, p.yaw);
+            }
+            // Приземление: были в воздухе и перестали падать.
+            if !self.grounded {
+                self.air = true;
+            } else if std::mem::take(&mut self.air) && self.cfg.is_on(Module::LandCircle) {
+                self.effects.jump(at);
             }
         }
         self.last_tick = tick;
@@ -172,6 +243,7 @@ impl Mod for RootVisuals {
 
     fn frame(&mut self, seconds: f32) {
         self.session += seconds;
+        self.smooth(seconds);
         self.click_flash = (self.click_flash - seconds).max(0.0);
         self.effects.age(seconds);
         self.extra.age(seconds);
@@ -188,8 +260,18 @@ impl Mod for RootVisuals {
         let attack = down("key.attack");
         let use_ = down("key.use");
         let attacked = attack && !self.attack_was_down;
+        if self.menu.open {
+            if let Some(p) = game::get_player() {
+                let (w, h) = render::gui_size();
+                self.menu.look(p.yaw, p.pitch, w, h);
+            }
+            self.menu.age(seconds);
+            if attacked || (use_ && !self.use_was_down) {
+                self.click();
+            }
+        }
         let jump = down("key.jump");
-        if jump && !self.jump_was_down && self.grounded {
+        if jump && !self.jump_was_down && self.grounded && !self.menu.open {
             if let Some(p) = game::get_player() {
                 self.effects.jump([p.x, p.y, p.z]);
                 self.extra.jumps += 1;
@@ -203,7 +285,7 @@ impl Mod for RootVisuals {
             }
         }
         self.use_was_down = use_;
-        if attacked {
+        if attacked && !self.menu.open {
             self.swing = 1.0;
             self.extra.click();
             if let Some(item) = input::held() {
@@ -246,8 +328,7 @@ impl Mod for RootVisuals {
 
     fn command(&mut self, _name: &str, args: &str) -> Result<Option<String>, String> {
         if args.trim().is_empty() {
-            self.menu.home();
-            self.open_screen();
+            self.set_menu(true);
             return Ok(None);
         }
         match args.trim() {
@@ -261,29 +342,6 @@ impl Mod for RootVisuals {
         let reply = config::command(&mut self.cfg, args)?;
         self.apply();
         Ok(Some(reply))
-    }
-
-    fn ui_select(&mut self, id: u32, _row: u32) {
-        let message = self.menu.select(id, &mut self.cfg);
-        if let Some(text) = message
-            && self.cfg.is_on(Module::Notify)
-        {
-            self.notify(text);
-        }
-        self.apply();
-        if self.screen_open {
-            self.open_screen();
-        }
-    }
-
-    fn ui_closed(&mut self) {
-        self.screen_open = false;
-    }
-
-    fn ui_settings_opened(&mut self) {
-        self.screen_open = false;
-        self.menu.home();
-        ui::set_settings(&self.menu.widgets(&self.cfg));
     }
 }
 

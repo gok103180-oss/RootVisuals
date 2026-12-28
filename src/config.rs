@@ -2,7 +2,7 @@
 use horizon_mod_sdk::storage;
 
 macro_rules! modules {
-    ($($group:literal: { $($v:ident $id:literal $title:literal,)* })*) => {
+    ($($group:literal: { $($v:ident $id:literal $title:literal $about:literal,)* })*) => {
         #[derive(Clone, Copy, PartialEq, Debug)]
         pub enum Module { $($($v,)*)* }
 
@@ -15,6 +15,9 @@ macro_rules! modules {
             pub fn id(self) -> &'static str {
                 match self { $($(Module::$v => $id,)*)* }
             }
+            pub fn about(self) -> &'static str {
+                match self { $($(Module::$v => $about,)*)* }
+            }
             pub fn title(self) -> &'static str {
                 match self { $($(Module::$v => $title,)*)* }
             }
@@ -23,60 +26,71 @@ macro_rules! modules {
 }
 
 modules! {
-    "Visuals": {
-        Crosshair "crosshair" "Crosshair",
-        HitMarker "hit" "Hit Marker",
-        HitBubble "bubble" "Hit Bubble",
-        Particles "particles" "Hit Particles",
-        Crit "crit" "Crit Effect",
-        JumpCircle "jump" "Jump Circle",
-        Trail "trail" "Trail",
-        WorldParticles "world" "World Particles",
-        BlockOverlay "overlay" "Block Overlay",
-        Trajectory "trajectory" "Trajectory",
-        Shake "shake" "Hit Shake",
-        Zoom "zoom" "Zoom (C)",
-        Scope "scope" "Scope Overlay",
-        Damage "damage" "Damage Flash",
-        LowHealth "lowhp" "Low HP",
-        Vignette "vignette" "Vignette",
-        Dim "dim" "Screen Dim",
-        Glow "glow" "Pulse Glow",
-        Cinema "cinema" "Cinema Bars",
-        FarTerrain "far" "Far Terrain",
-    }
     "HUD": {
-        Watermark "watermark" "Watermark",
-        ModuleList "list" "Module List",
-        Fps "fps" "FPS",
-        Coords "coords" "Coords",
-        Direction "direction" "Direction",
-        Angles "angles" "Yaw / Pitch",
-        Speed "speed" "Speed",
-        Time "time" "Time",
-        Day "day" "Day Counter",
-        Status "status" "Status HUD",
-        Item "item" "Item HUD",
-        Block "block" "Block HUD",
-        Keystrokes "keys" "Keystrokes",
-        Compass "compass" "Compass",
-        Chunk "chunk" "Chunk",
-        Nether "nether" "Nether XZ",
-        Stats "stats" "Stats",
-        Combo "combo" "Click Combo",
-        Cooldown "cooldown" "Attack Cooldown",
-        Hotbar "hotbar" "Hotbar Accent",
-        Minimap "minimap" "Minimap",
+        Watermark "watermark" "Watermark" "Название в углу",
+        ModuleList "list" "Module List" "Список включённых",
+        Fps "fps" "FPS" "Кадры в секунду",
+        Status "status" "Status HUD" "Здоровье и голод",
+        Item "item" "Item HUD" "Предмет в руке",
+        Block "block" "Block HUD" "Блок и дистанция",
+        Keystrokes "keys" "Keystrokes" "Клавиши и CPS",
+        Compass "compass" "Compass" "Компас сверху",
+        Minimap "minimap" "Minimap" "Миникарта",
     }
-    "Utility": {
-        DeathPoint "death" "Death Point",
-        Waypoint "waypoint" "Waypoint",
-        Tracers "tracers" "Tracers",
-        FoodWarn "foodwarn" "Low Food",
-        Notify "notify" "Notifications",
-        ChatAlert "chatalert" "Chat Alert",
-        Streamer "streamer" "Streamer Mode",
-        NightVision "night" "Night Vision (cheats)",
+    "INFO": {
+        Coords "coords" "Coords" "Координаты",
+        Direction "direction" "Direction" "Сторона света",
+        Angles "angles" "Yaw / Pitch" "Углы взгляда",
+        Speed "speed" "Speed" "Скорость",
+        Time "time" "Time" "Время мира и сессии",
+        Day "day" "Day Counter" "Номер дня",
+        Chunk "chunk" "Chunk" "Координаты чанка",
+        Nether "nether" "Nether XZ" "Пересчёт Ада",
+        Stats "stats" "Stats" "Прыжки, смерти, путь",
+        Combo "combo" "Click Combo" "Серия кликов",
+    }
+    "COMBAT": {
+        Crosshair "crosshair" "Crosshair" "Свой прицел",
+        HitMarker "hit" "Hit Marker" "Метка клика",
+        HitBubble "bubble" "Hit Bubble" "Кольцо при ударе",
+        Particles "particles" "Hit Particles" "Искры при ударе",
+        Crit "crit" "Crit Effect" "Удар в падении",
+        Cooldown "cooldown" "Cooldown" "Перезарядка удара",
+        Shake "shake" "Hit Shake" "Тряска камеры",
+        Zoom "zoom" "Zoom (C)" "Приближение",
+        Scope "scope" "Scope Overlay" "Прицел зума",
+    }
+    "WORLD": {
+        JumpCircle "jump" "Jump Circle" "Кольцо при прыжке",
+        LandCircle "land" "Land Circle" "Волна при приземлении",
+        Trail "trail" "Trail" "След за тобой",
+        Footprints "steps" "Footprints" "Следы на земле",
+        Orbit "orbit" "Orbit Aura" "Огни вокруг тебя",
+        WorldParticles "world" "World Particles" "Снежинки",
+        BlockOverlay "overlay" "Block Overlay" "Обводка блока",
+        ChunkBorder "border" "Chunk Borders" "Границы чанка",
+        Trajectory "trajectory" "Trajectory" "Дуга броска",
+        FarTerrain "far" "Far Terrain" "Дальний ландшафт",
+    }
+    "SCREEN": {
+        Damage "damage" "Damage Flash" "Вспышка урона",
+        LowHealth "lowhp" "Low HP" "Рамка при низком HP",
+        Vignette "vignette" "Vignette" "Тёмные края",
+        Dim "dim" "Screen Dim" "Затемнение",
+        Glow "glow" "Pulse Glow" "Пульсирующая рамка",
+        Cinema "cinema" "Cinema Bars" "Киношные полосы",
+        SpeedLines "lines" "Speed Lines" "Линии скорости",
+        Hotbar "hotbar" "Hotbar Accent" "Полоска над хотбаром",
+    }
+    "UTILITY": {
+        DeathPoint "death" "Death Point" "Где умер",
+        Waypoint "waypoint" "Waypoint (B)" "Своя метка",
+        Tracers "tracers" "Tracers" "Линии к меткам",
+        FoodWarn "foodwarn" "Low Food" "Мало еды",
+        Notify "notify" "Notifications" "Уведомления",
+        ChatAlert "chatalert" "Chat Alert" "Твой ник в чате",
+        Streamer "streamer" "Streamer Mode" "Прячет координаты",
+        NightVision "night" "Night Vision" "Нужны читы",
     }
 }
 
@@ -175,6 +189,11 @@ impl Config {
     }
 
     /// Функции пишутся по именам, так конфиги переживают обновления.
+    /// Снимок настроек для сравнения.
+    pub fn clone_state(&self) -> String {
+        self.text()
+    }
+
     fn text(&self) -> String {
         let mut text = format!(
             "theme={}\nalpha={}\nname={}\nnick={}\ncross={}\nsize={}\ngap={}\nzoom={}\nfov={}\n",

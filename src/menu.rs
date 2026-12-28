@@ -1,26 +1,28 @@
-//! Меню на кнопках игры: мир за ним не крутится, нажимается пальцем.
-use crate::config::{Anchor, CROSSES, Config, MOVABLE, Module};
-use horizon_mod_sdk::{
-    render,
-    ui::{ButtonWidget, Widget},
+//! Меню колонками, рисуется на HUD. Курсор ведётся взглядом, клик — атака.
+use crate::{
+    config::{Anchor, CROSSES, Config, MOVABLE, Module},
+    draw::Canvas,
 };
+use horizon_mod_sdk::render::{self, Point, QuadShape, Shape};
 
 pub const SLOTS: u32 = 3;
+/// Насколько поворачивается камера, пока открыто меню (минимум игры).
+pub const TURN: f32 = 0.05;
+/// Пикселей курсора на градус взгляда без замедления.
+const SPEED: f32 = 4.0;
 
-// Номера кнопок. Функции занимают 0..100.
-const GROUP: u32 = 100;
-const CONFIGS: u32 = 110;
-const SETTINGS: u32 = 111;
-const BACK: u32 = 112;
-const NEXT: u32 = 113;
-const ALL_OFF: u32 = 114;
+const HEADER: f32 = 18.0;
+const ROW: f32 = 15.0;
+const GAP: f32 = 4.0;
+const BAR: f32 = 18.0;
+
 const SAVE: u32 = 200;
 const LOAD: u32 = 210;
 const THEME: u32 = 300;
 const ALPHA: u32 = 301;
 const CROSS: u32 = 302;
 const SIZE: u32 = 303;
-const GAP: u32 = 304;
+const GAPS: u32 = 304;
 const ZOOM: u32 = 305;
 const FOV: u32 = 306;
 const PLACE: u32 = 310;
@@ -28,177 +30,321 @@ const PLACE: u32 = 310;
 #[derive(Default, Clone, Copy, PartialEq)]
 enum Page {
     #[default]
-    Main,
-    Group(usize),
+    Modules,
     Configs,
     Settings,
 }
 
+#[derive(Clone, Copy)]
+enum Target {
+    Module(Module),
+    Option(u32),
+    Page(Page),
+    AllOff,
+    Close,
+}
+
+pub enum Click {
+    None,
+    Close,
+    Message(String),
+}
+
+struct Area {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    target: Target,
+}
+
 #[derive(Default)]
 pub struct Menu {
+    pub open: bool,
     page: Page,
-    scroll: usize,
-}
-
-fn button(id: u32, label: impl Into<String>) -> Widget {
-    Widget::Button(ButtonWidget {
-        id,
-        label: label.into(),
-    })
-}
-
-/// Сколько кнопок влезает на экран.
-fn rows() -> usize {
-    let (_, h) = render::gui_size();
-    (((h - 68.0) / 26.0).floor() as usize).clamp(3, 12)
+    cursor: (f32, f32),
+    last: Option<(f32, f32)>,
+    /// Анимация появления, 0..1.
+    anim: f32,
 }
 
 fn next(value: f32, steps: &[f32]) -> f32 {
     steps.iter().copied().find(|s| *s > value).unwrap_or(steps[0])
 }
 
+fn option_label(cfg: &Config, id: u32) -> String {
+    match id {
+        THEME => format!("Theme: {}", if cfg.white { "White" } else { "Black" }),
+        ALPHA => format!("Panel alpha: {}%", cfg.alpha),
+        CROSS => format!("Crosshair: {}", cfg.cross),
+        SIZE => format!("Crosshair size: {}", cfg.size),
+        GAPS => format!("Crosshair gap: {}", cfg.gap),
+        ZOOM => format!("Zoom: x{}", cfg.zoom),
+        FOV => format!("Game FOV: {}", cfg.fov),
+        _ if id >= PLACE => {
+            let i = (id - PLACE) as usize;
+            format!("{} position: {}", MOVABLE[i], cfg.places[i].id())
+        }
+        _ if id > LOAD => {
+            let n = id - LOAD;
+            let empty = if Config::exists(&format!("slot{n}")) { "" } else { " (empty)" };
+            format!("Load slot {n}{empty}")
+        }
+        _ => format!("Save to slot {}", id - SAVE),
+    }
+}
+
+fn choose(cfg: &mut Config, id: u32) -> Option<String> {
+    match id {
+        THEME => cfg.white = !cfg.white,
+        ALPHA => cfg.alpha = next(cfg.alpha as f32, &[0.0, 30.0, 50.0, 70.0, 85.0, 100.0]) as u32,
+        CROSS => {
+            let at = CROSSES.iter().position(|c| *c == cfg.cross).unwrap_or(0);
+            cfg.cross = CROSSES[(at + 1) % CROSSES.len()].into();
+        }
+        SIZE => cfg.size = next(cfg.size, &[2.0, 3.0, 4.0, 6.0, 8.0, 10.0]),
+        GAPS => cfg.gap = next(cfg.gap, &[0.0, 2.0, 3.0, 5.0, 8.0]),
+        ZOOM => cfg.zoom = next(cfg.zoom, &[2.0, 3.0, 4.0, 6.0, 8.0]),
+        FOV => cfg.fov = next(cfg.fov, &[50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 110.0]),
+        _ if id >= PLACE => {
+            let place = cfg.places.get_mut((id - PLACE) as usize)?;
+            *place = Anchor::ALL[(*place as usize + 1) % Anchor::ALL.len()];
+        }
+        _ if id > LOAD => {
+            return cfg
+                .load_profile(&format!("slot{}", id - LOAD))
+                .map_or_else(Some, Some);
+        }
+        _ => return cfg.save_profile(&format!("slot{}", id - SAVE)).ok(),
+    }
+    None
+}
+
+/// Прямоугольник со скруглёнными углами.
+fn rounded(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, color: u32) {
+    let r = 3.0;
+    c.fill(x, y + r, w, h - r * 2.0, color);
+    let p = |x, y| Point { x, y };
+    for (top, bottom, a, b) in [
+        (y, y + r, r, 0.0),
+        (y + h - r, y + h, 0.0, r),
+    ] {
+        c.out.push(Shape::Quad(QuadShape {
+            corners: (p(x + a, top), p(x + w - a, top), p(x + w - b, bottom), p(x + b, bottom)),
+            color,
+        }));
+    }
+}
+
 impl Menu {
-    pub fn home(&mut self) {
-        *self = Menu::default();
+    pub fn show(&mut self, w: f32, h: f32) {
+        self.open = true;
+        self.page = Page::Modules;
+        self.cursor = (w / 2.0, h / 2.0);
+        self.last = None;
+        self.anim = 0.0;
     }
 
-    fn items(&self, cfg: &Config) -> Vec<Widget> {
+    pub fn age(&mut self, seconds: f32) {
+        self.anim = (self.anim + seconds * 6.0).min(1.0);
+    }
+
+    pub fn look(&mut self, yaw: f32, pitch: f32, w: f32, h: f32) {
+        if let Some((ly, lp)) = self.last {
+            let dy = (yaw - ly + 540.0).rem_euclid(360.0) - 180.0;
+            let k = SPEED / TURN;
+            self.cursor.0 = (self.cursor.0 + dy * k).clamp(0.0, w - 2.0);
+            self.cursor.1 = (self.cursor.1 + (pitch - lp) * k).clamp(0.0, h - 2.0);
+        }
+        self.last = Some((yaw, pitch));
+    }
+
+    /// Ширина колонки, левый край и верх окна.
+    fn frame(&self, w: f32, h: f32) -> (f32, f32, f32, f32, f32) {
+        let columns = Module::GROUPS.len() as f32;
+        let column = ((w - 8.0 - GAP * (columns - 1.0)) / columns).floor().min(108.0);
+        let width = column * columns + GAP * (columns - 1.0);
+        let rows = Module::GROUPS.iter().map(|g| g.1.len()).max().unwrap_or(0) as f32;
+        let height = HEADER + rows * ROW + 4.0 + GAP + BAR;
+        let x = ((w - width) / 2.0).floor();
+        let y = ((h - height) / 2.0).floor().max(2.0);
+        (column, x, y, width, height)
+    }
+
+    /// Всё нажимаемое на текущей странице.
+    fn areas(&self, w: f32, h: f32) -> Vec<Area> {
+        let (column, x, y, width, height) = self.frame(w, h);
+        let mut out = Vec::new();
+        let mut add = |x, y, w, h, target| out.push(Area { x, y, w, h, target });
         match self.page {
-            Page::Main => {
-                let mut list: Vec<Widget> = Module::GROUPS
-                    .iter()
-                    .enumerate()
-                    .map(|(i, (name, mods))| {
-                        let on = mods.iter().filter(|m| cfg.is_on(**m)).count();
-                        button(GROUP + i as u32, format!("{name}  [{on}/{}]", mods.len()))
-                    })
-                    .collect();
-                list.push(button(CONFIGS, "Configs"));
-                list.push(button(SETTINGS, "Settings"));
-                list.push(button(ALL_OFF, "Disable all"));
-                list
-            }
-            Page::Group(i) => Module::GROUPS[i]
-                .1
-                .iter()
-                .map(|m| {
-                    let mark = if cfg.is_on(*m) { "[ON]" } else { "[  ]" };
-                    button(*m as u32, format!("{mark} {}", m.title()))
-                })
-                .collect(),
-            Page::Configs => {
-                let mut list = Vec::new();
-                for n in 1..=SLOTS {
-                    let used = Config::exists(&format!("slot{n}"));
-                    list.push(button(SAVE + n, format!("Save to slot {n}")));
-                    list.push(button(
-                        LOAD + n,
-                        format!("Load slot {n}{}", if used { "" } else { " (empty)" }),
-                    ));
+            Page::Modules => {
+                for (i, (_, mods)) in Module::GROUPS.iter().enumerate() {
+                    let cx = x + i as f32 * (column + GAP);
+                    for (row, m) in mods.iter().enumerate() {
+                        let ry = y + HEADER + row as f32 * ROW;
+                        add(cx, ry, column, ROW, Target::Module(*m));
+                    }
                 }
-                list
             }
-            Page::Settings => {
-                let mut list = vec![
-                    button(THEME, format!("Theme: {}", if cfg.white { "White" } else { "Black" })),
-                    button(ALPHA, format!("Panel alpha: {}%", cfg.alpha)),
-                    button(CROSS, format!("Crosshair: {}", cfg.cross)),
-                    button(SIZE, format!("Crosshair size: {}", cfg.size)),
-                    button(GAP, format!("Crosshair gap: {}", cfg.gap)),
-                    button(ZOOM, format!("Zoom: x{}", cfg.zoom)),
-                    button(FOV, format!("Game FOV: {}", cfg.fov)),
-                ];
-                for (i, name) in MOVABLE.iter().enumerate() {
-                    list.push(button(
-                        PLACE + i as u32,
-                        format!("{name} position: {}", cfg.places[i].id()),
-                    ));
+            Page::Configs | Page::Settings => {
+                let ids: Vec<u32> = if self.page == Page::Configs {
+                    (1..=SLOTS).flat_map(|n| [SAVE + n, LOAD + n]).collect()
+                } else {
+                    [THEME, ALPHA, CROSS, SIZE, GAPS, ZOOM, FOV]
+                        .into_iter()
+                        .chain((0..MOVABLE.len() as u32).map(|i| PLACE + i))
+                        .collect()
+                };
+                let half = (width / 2.0).floor();
+                for (n, id) in ids.into_iter().enumerate() {
+                    let ox = x + (n % 2) as f32 * half;
+                    let oy = y + HEADER + (n / 2) as f32 * (ROW + 4.0) + 4.0;
+                    add(ox + 4.0, oy, half - 8.0, ROW, Target::Option(id));
                 }
-                list
             }
         }
-    }
-
-    pub fn title(&self) -> String {
-        let page = match self.page {
-            Page::Main => return "RootVisuals".into(),
-            Page::Group(i) => Module::GROUPS[i].0,
-            Page::Configs => "Configs",
-            Page::Settings => "Settings",
-        };
-        format!("RootVisuals - {page}")
-    }
-
-    /// Текущая страница с кнопками листания.
-    pub fn widgets(&self, cfg: &Config) -> Vec<Widget> {
-        let items = self.items(cfg);
-        let rows = rows();
-        let back = self.page != Page::Main;
-        if items.len() + usize::from(back) <= rows {
-            let mut list = items;
-            if back {
-                list.push(button(BACK, "< Back"));
-            }
-            return list;
+        let by = y + height - BAR;
+        let buttons = [
+            Target::Page(Page::Modules),
+            Target::Page(Page::Configs),
+            Target::Page(Page::Settings),
+            Target::AllOff,
+            Target::Close,
+        ];
+        let step = (width / buttons.len() as f32).floor();
+        for (i, target) in buttons.into_iter().enumerate() {
+            add(x + i as f32 * step, by, step - GAP, BAR, target);
         }
-        let per = (rows - 1 - usize::from(back)).max(1);
-        let pages = items.len().div_ceil(per);
-        let page = self.scroll % pages;
-        let mut list: Vec<Widget> = items.into_iter().skip(page * per).take(per).collect();
-        list.push(button(NEXT, format!("Page {}/{pages} >", page + 1)));
-        if back {
-            list.push(button(BACK, "< Back"));
-        }
-        list
+        out
     }
 
-    /// Нажатие кнопки. Возвращает сообщение для уведомления.
-    pub fn select(&mut self, id: u32, cfg: &mut Config) -> Option<String> {
-        let open = |menu: &mut Menu, page| {
-            menu.page = page;
-            menu.scroll = 0;
-        };
-        match id {
-            0..GROUP => {
-                let m = *Module::ALL.get(id as usize)?;
+    fn hovered<'a>(&self, areas: &'a [Area]) -> Option<&'a Area> {
+        let (cx, cy) = self.cursor;
+        areas
+            .iter()
+            .find(|a| cx >= a.x && cx < a.x + a.w && cy >= a.y && cy < a.y + a.h)
+    }
+
+    pub fn click(&mut self, cfg: &mut Config, w: f32, h: f32) -> Click {
+        let areas = self.areas(w, h);
+        match self.hovered(&areas).map(|a| a.target) {
+            Some(Target::Module(m)) => {
                 cfg.toggle(m);
-                return Some(format!("{} {}", m.title(), if cfg.is_on(m) { "ON" } else { "OFF" }));
+                let state = if cfg.is_on(m) { "ON" } else { "OFF" };
+                Click::Message(format!("{} {state}", m.title()))
             }
-            GROUP..CONFIGS => {
-                let i = (id - GROUP) as usize;
-                if i < Module::GROUPS.len() {
-                    open(self, Page::Group(i));
+            Some(Target::Option(id)) => choose(cfg, id).map_or(Click::None, Click::Message),
+            Some(Target::Page(page)) => {
+                self.page = page;
+                Click::None
+            }
+            Some(Target::AllOff) => {
+                cfg.disable_all();
+                Click::None
+            }
+            Some(Target::Close) => Click::Close,
+            None => Click::None,
+        }
+    }
+
+    pub fn draw(&self, c: &mut Canvas, cfg: &Config, w: f32, h: f32) {
+        let (column, x, y, width, height) = self.frame(w, h);
+        let ease = 1.0 - (1.0 - self.anim).powi(3);
+        // Окно выезжает снизу; нажимаемые области те же, только сдвинуты.
+        let slide = ((1.0 - ease) * 24.0).floor();
+        let areas = self.areas(w, h);
+        let hover = self.hovered(&areas);
+        let ink = c.ink;
+        let solid = 0xFF00_0000 | ink;
+        let base = if cfg.white { 0x00FF_FFFF } else { 0x000A_0A0A };
+        let panel = base | ((ease * 235.0) as u32) << 24;
+        let soft = ink | 0x2400_0000;
+
+        c.fill(0.0, 0.0, w, h, ((ease * 110.0) as u32) << 24);
+        match self.page {
+            Page::Modules => {
+                for (i, (name, mods)) in Module::GROUPS.iter().enumerate() {
+                    let cx = x + i as f32 * (column + GAP);
+                    let tall = HEADER + mods.len() as f32 * ROW + 4.0;
+                    rounded(c, cx, y + slide, column, tall, panel);
+                    let tw = render::text_width(name);
+                    c.text(cx + ((column - tw) / 2.0).floor(), y + slide + 5.0, name, ink);
+                    c.fill(cx + 8.0, y + slide + HEADER - 2.0, column - 16.0, 1.0, solid);
                 }
             }
-            CONFIGS => open(self, Page::Configs),
-            SETTINGS => open(self, Page::Settings),
-            BACK => open(self, Page::Main),
-            NEXT => self.scroll += 1,
-            ALL_OFF => cfg.disable_all(),
-            _ if (SAVE + 1..=SAVE + SLOTS).contains(&id) => {
-                return cfg.save_profile(&format!("slot{}", id - SAVE)).ok();
-            }
-            _ if (LOAD + 1..=LOAD + SLOTS).contains(&id) => {
-                return cfg
-                    .load_profile(&format!("slot{}", id - LOAD))
-                    .map_or_else(Some, Some);
-            }
-            THEME => cfg.white = !cfg.white,
-            ALPHA => cfg.alpha = next(cfg.alpha as f32, &[0.0, 30.0, 50.0, 70.0, 85.0, 100.0]) as u32,
-            CROSS => {
-                let at = CROSSES.iter().position(|c| *c == cfg.cross).unwrap_or(0);
-                cfg.cross = CROSSES[(at + 1) % CROSSES.len()].into();
-            }
-            SIZE => cfg.size = next(cfg.size, &[2.0, 3.0, 4.0, 6.0, 8.0, 10.0]),
-            GAP => cfg.gap = next(cfg.gap, &[0.0, 2.0, 3.0, 5.0, 8.0]),
-            ZOOM => cfg.zoom = next(cfg.zoom, &[2.0, 3.0, 4.0, 6.0, 8.0]),
-            FOV => cfg.fov = next(cfg.fov, &[50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 110.0]),
-            _ => {
-                let i = id.checked_sub(PLACE)? as usize;
-                let place = cfg.places.get_mut(i)?;
-                *place = Anchor::ALL[(*place as usize + 1) % Anchor::ALL.len()];
+            Page::Configs | Page::Settings => {
+                rounded(c, x, y + slide, width, height - BAR - GAP, panel);
+                let title = if self.page == Page::Configs { "CONFIGS" } else { "SETTINGS" };
+                c.text(x + (width - render::text_width(title)) / 2.0, y + slide + 5.0, title, ink);
             }
         }
-        None
+
+        for a in &areas {
+            let over = hover.is_some_and(|o| o.x == a.x && o.y == a.y);
+            let ay = a.y + slide;
+            match a.target {
+                Target::Module(m) => {
+                    let on = cfg.is_on(m);
+                    if on {
+                        c.fill(a.x + 2.0, ay, a.w - 4.0, a.h - 1.0, soft);
+                        c.fill(a.x + 2.0, ay, 2.0, a.h - 1.0, solid);
+                    }
+                    if over {
+                        c.fill(a.x + 2.0, ay, a.w - 4.0, a.h - 1.0, soft);
+                    }
+                    c.text(a.x + 7.0, ay + 3.0, m.title(), ink);
+                    // Переключатель, если название оставляет место.
+                    if render::text_width(m.title()) + 28.0 < a.w {
+                        let (sx, sy) = (a.x + a.w - 18.0, ay + 4.0);
+                        rounded(c, sx, sy, 14.0, 7.0, if on { solid } else { 0x8070_7070 });
+                        let knob = if on { sx + 8.0 } else { sx + 1.0 };
+                        c.fill(knob, sy + 1.0, 5.0, 5.0, if on { 0xFF00_0000 | base } else { solid });
+                    }
+                }
+                Target::Option(id) => {
+                    rounded(c, a.x, ay, a.w, a.h, if over { ink | 0x5000_0000 } else { soft });
+                    c.text(a.x + 6.0, ay + 4.0, &option_label(cfg, id), ink);
+                }
+                _ => {
+                    let (label, active) = match a.target {
+                        Target::Page(p) => {
+                            let name = match p {
+                                Page::Modules => "Modules",
+                                Page::Configs => "Configs",
+                                Page::Settings => "Settings",
+                            };
+                            (name, p == self.page)
+                        }
+                        Target::AllOff => ("Disable all", false),
+                        _ => ("Close", false),
+                    };
+                    rounded(c, a.x, ay, a.w, a.h, panel);
+                    if over || active {
+                        rounded(c, a.x, ay, a.w, a.h, ink | 0x4000_0000);
+                    }
+                    let tw = render::text_width(label);
+                    c.text(a.x + ((a.w - tw) / 2.0).floor(), ay + 5.0, label, ink);
+                }
+            }
+        }
+
+        // Подсказка к функции под курсором.
+        if let Some(Target::Module(m)) = hover.map(|a| a.target) {
+            let about = m.about();
+            let tw = render::text_width(about) + 10.0;
+            let tx = (self.cursor.0 + 10.0).min(w - tw - 2.0);
+            let ty = (self.cursor.1 + 12.0).min(h - 16.0);
+            rounded(c, tx, ty, tw, 14.0, 0xFF00_0000 | base);
+            c.text(tx + 5.0, ty + 3.0, about, ink);
+        }
+
+        let (cx, cy) = self.cursor;
+        for (color, o) in [(0xFF00_0000, 1.0), (0xFFFF_FFFF, 0.0)] {
+            let p = |x: f32, y: f32| Point { x: cx + x, y: cy + y };
+            c.out.push(Shape::Quad(QuadShape {
+                corners: (p(-o, -o * 2.0), p(8.0 + o * 2.0, 6.0 + o), p(3.0, 6.0 + o), p(-o, 10.0 + o * 2.0)),
+                color,
+            }));
+        }
     }
 }

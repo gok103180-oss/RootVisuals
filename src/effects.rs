@@ -1,7 +1,6 @@
 //! Эффекты: кольцо прыжка и след (3D-точки, спроецированные на HUD), частицы удара.
 use crate::{config::Module, draw::Canvas};
 use horizon_mod_sdk::{
-    game,
     render::{Point, QuadShape, Shape},
 };
 
@@ -17,6 +16,9 @@ pub struct Effects {
     trail: Vec<([f64; 3], f32)>,
     bursts: Vec<f32>,
     bubbles: Vec<f32>,
+    /// (точка, поворот, возраст)
+    steps: Vec<([f64; 3], f32, f32)>,
+    left_foot: bool,
     /// Сколько ещё показывать надпись крита.
     pub crit_left: f32,
 }
@@ -43,6 +45,20 @@ impl Effects {
     pub fn crit(&mut self) {
         self.crit_left = 0.5;
     }
+    pub fn footprint(&mut self, at: [f64; 3], yaw: f32) {
+        let far = self.steps.last().is_none_or(|(p, _, _)| {
+            (p[0] - at[0]).hypot(p[2] - at[2]) > 0.7
+        });
+        if far {
+            if self.steps.len() >= 16 {
+                self.steps.remove(0);
+            }
+            self.left_foot = !self.left_foot;
+            let side = if self.left_foot { 0.18 } else { -0.18 };
+            let (sin, cos) = f64::from(yaw).to_radians().sin_cos();
+            self.steps.push(([at[0] + cos * side, at[1], at[2] + sin * side], yaw, 0.0));
+        }
+    }
     pub fn step_to(&mut self, at: [f64; 3]) {
         let far = self.trail.last().is_none_or(|(p, _)| {
             (p[0] - at[0]).hypot(p[2] - at[2]) > 0.25
@@ -64,6 +80,10 @@ impl Effects {
         for age in &mut self.bubbles {
             *age += seconds;
         }
+        for step in &mut self.steps {
+            step.2 += seconds;
+        }
+        self.steps.retain(|s| s.2 < 4.0);
         self.bubbles.retain(|b| *b < PARTICLE_LIFE);
         self.crit_left = (self.crit_left - seconds).max(0.0);
         self.rings.retain(|r| r.1 < RING_LIFE);
@@ -71,7 +91,14 @@ impl Effects {
         self.bursts.retain(|b| *b < PARTICLE_LIFE);
     }
 
-    pub fn draw(&self, c: &mut Canvas, enabled: impl Fn(Module) -> bool, fov: f32, w: f32, h: f32) {
+    pub fn draw(
+        &self,
+        c: &mut Canvas,
+        enabled: impl Fn(Module) -> bool,
+        camera: Option<&Camera>,
+        w: f32,
+        h: f32,
+    ) {
         let white = 0x00FF_FFFF;
         if enabled(Module::Particles) {
             for age in &self.bursts {
@@ -97,12 +124,19 @@ impl Effects {
                 line(c, at(i), at(i + 1), 1.0, color);
             }
         }
-        if self.rings.is_empty() && self.trail.is_empty() {
-            return;
+        let Some(camera) = camera else { return };
+        if enabled(Module::Footprints) {
+            for (at, yaw, age) in &self.steps {
+                let color = white | (((1.0 - age / 4.0) * 190.0) as u32) << 24;
+                let (sin, cos) = f64::from(*yaw).to_radians().sin_cos();
+                let toe = [at[0] - sin * 0.14, at[1] + 0.02, at[2] + cos * 0.14];
+                let heel = [at[0] + sin * 0.14, at[1] + 0.02, at[2] - cos * 0.14];
+                if let (Some(a), Some(b)) = (camera.project(toe), camera.project(heel)) {
+                    line(c, a, b, 3.0, color);
+                }
+            }
         }
-        let Some(p) = game::get_player() else { return };
-        let camera = Camera::new([p.x, p.y + EYE, p.z], p.yaw, p.pitch, fov, w, h);
-        if enabled(Module::JumpCircle) {
+        if enabled(Module::JumpCircle) || enabled(Module::LandCircle) {
             for (centre, age) in &self.rings {
                 let t = age / RING_LIFE;
                 let radius = 0.4 + f64::from(t) * 1.4;
@@ -271,5 +305,61 @@ pub fn trajectory(c: &mut Canvas, camera: &Camera, eye: [f64; 3], yaw: f32, pitc
             }
             break;
         }
+    }
+}
+
+/// Три огонька с хвостами кружат у пояса.
+pub fn orbit(c: &mut Canvas, camera: &Camera, at: [f64; 3], time: f32) {
+    for orb in 0..3 {
+        for tail in 0..8 {
+            let angle = f64::from(time) * 2.2 + f64::from(orb) * 2.094 - f64::from(tail) * 0.12;
+            let (sin, cos) = angle.sin_cos();
+            let height = 0.6 + (angle * 1.5).sin() * 0.3;
+            if let Some((x, y)) = camera.project([at[0] + cos, at[1] + height, at[2] + sin]) {
+                let size = 4.0 - tail as f32 * 0.4;
+                let color = 0x00FF_FFFF | (255 - tail * 28) << 24;
+                c.fill(x - size / 2.0, y - size / 2.0, size, size, color);
+            }
+        }
+    }
+}
+
+/// Углы и пояс чанка, в котором стоишь.
+pub fn chunk_border(c: &mut Canvas, camera: &Camera, at: [f64; 3]) {
+    let (x0, z0) = ((at[0] / 16.0).floor() * 16.0, (at[2] / 16.0).floor() * 16.0);
+    let y = at[1].floor();
+    // Линии режутся на куски, чтобы не пропадали целиком за спиной.
+    let mut segment = |a: [f64; 3], b: [f64; 3]| {
+        let mix = |t: f64| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
+        for n in 0..8 {
+            let from = camera.project(mix(f64::from(n) / 8.0));
+            let to = camera.project(mix(f64::from(n + 1) / 8.0));
+            if let (Some(p), Some(q)) = (from, to) {
+                line(c, p, q, 1.0, 0xA0FF_FFFF);
+            }
+        }
+    };
+    for (x, z) in [(x0, z0), (x0 + 16.0, z0), (x0 + 16.0, z0 + 16.0), (x0, z0 + 16.0)] {
+        segment([x, y - 4.0, z], [x, y + 12.0, z]);
+    }
+    segment([x0, y + 0.05, z0], [x0 + 16.0, y + 0.05, z0]);
+    segment([x0 + 16.0, y + 0.05, z0], [x0 + 16.0, y + 0.05, z0 + 16.0]);
+    segment([x0 + 16.0, y + 0.05, z0 + 16.0], [x0, y + 0.05, z0 + 16.0]);
+    segment([x0, y + 0.05, z0 + 16.0], [x0, y + 0.05, z0]);
+}
+
+/// Штрихи от краёв к центру при беге и полёте.
+pub fn speed_lines(c: &mut Canvas, speed: f64, time: f32, w: f32, h: f32) {
+    let power = ((speed - 4.8) / 8.0).clamp(0.0, 1.0) as f32;
+    if power <= 0.0 {
+        return;
+    }
+    for i in 0..28 {
+        let angle = i as f32 * 2.399;
+        let t = (time * 2.5 + i as f32 * 0.37).fract();
+        let (sin, cos) = angle.sin_cos();
+        let at = |r: f32| (w / 2.0 + cos * w * r, h / 2.0 + sin * h * r);
+        let color = 0x00FF_FFFF | ((power * t * 170.0) as u32) << 24;
+        line(c, at(0.32 + t * 0.2), at(0.42 + t * 0.25), 1.0, color);
     }
 }
