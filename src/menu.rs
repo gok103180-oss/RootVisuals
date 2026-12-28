@@ -2,6 +2,7 @@
 //! ползунки, перетаскивание. Курсор ведётся взглядом, атака — ЛКМ,
 //! использование — ПКМ.
 use crate::{
+    anim,
     config::{BINDS, Config, ELEMENTS, MAX_PROFILES, Module, PRESETS},
     draw::Canvas,
     options::{self, OPTIONS, THEMES},
@@ -116,6 +117,10 @@ pub struct Menu {
     pub view: usize,
     /// Анимация появления, 0..1.
     anim: f32,
+    /// Раскрытие настроек по функциям, 0..1.
+    open_part: Vec<(Module, f32)>,
+    /// Нарисованный курсор догоняет настоящий.
+    soft: (f32, f32),
 }
 
 fn inside(a: &Area, (x, y): (f32, f32)) -> bool {
@@ -174,6 +179,7 @@ impl Menu {
     pub fn show(&mut self, w: f32, h: f32) {
         self.open = true;
         self.cursor = (w / 2.0, h / 2.0);
+        self.soft = self.cursor;
         self.last = None;
         self.drag = None;
         self.confirm = None;
@@ -209,7 +215,19 @@ impl Menu {
     }
 
     pub fn age(&mut self, seconds: f32) {
-        self.anim = (self.anim + seconds * 6.0).min(1.0);
+        self.anim = (self.anim + seconds * 5.0).min(1.0);
+        for m in &self.expanded {
+            if !self.open_part.iter().any(|p| p.0 == *m) {
+                self.open_part.push((*m, 0.0));
+            }
+        }
+        for (m, part) in &mut self.open_part {
+            let step = seconds * 7.0;
+            *part = if self.expanded.contains(m) { (*part + step).min(1.0) } else { (*part - step).max(0.0) };
+        }
+        self.open_part.retain(|p| p.1 > 0.0 || self.expanded.contains(&p.0));
+        self.soft.0 = anim::toward(self.soft.0, self.cursor.0, 30.0, seconds);
+        self.soft.1 = anim::toward(self.soft.1, self.cursor.1, 30.0, seconds);
     }
 
     pub fn look(&mut self, yaw: f32, pitch: f32, w: f32, h: f32) {
@@ -235,12 +253,19 @@ impl Menu {
         let mut rows = Vec::new();
         for m in Module::GROUPS[i].1 {
             rows.push((Target::Module(*m), ROW));
-            if self.expanded.contains(m) {
-                for o in settings_of(*m) {
-                    let target = kind(o);
-                    rows.push((target, height_of(target)));
+            // Настройки выезжают по одной, пока идёт раскрытие.
+            if let Some((_, part)) = self.open_part.iter().find(|p| p.0 == *m) {
+                let list: Vec<Target> = settings_of(*m).map(kind).chain([Target::Bind(*m)]).collect();
+                let total: f32 = list.iter().map(|t| height_of(*t)).sum();
+                let mut left = total * part * part * (3.0 - 2.0 * part);
+                for target in list {
+                    let height = height_of(target);
+                    if left < height {
+                        break;
+                    }
+                    left -= height;
+                    rows.push((target, height));
                 }
-                rows.push((Target::Bind(*m), ROW));
             }
         }
         rows
@@ -474,7 +499,12 @@ impl Menu {
                 *n = (*n + if secondary { BINDS } else { 1 }) % (BINDS + 1);
             }
             Target::Scroll(i, by) => self.scroll(i, by),
-            Target::Page(page) => self.page = page,
+            Target::Page(page) => {
+                if self.page != page {
+                    self.anim = 0.0;
+                }
+                self.page = page;
+            }
             Target::Theme(i) => cfg.set_global("theme", i),
             Target::Load(i) => {
                 if let Some(name) = self.profiles.get(i) {
@@ -579,8 +609,12 @@ impl Menu {
                 }
                 Target::Module(m) => {
                     let on = cfg.is_on(m);
-                    if on {
-                        rounded(c, a.x + 2.0, y, a.w - 4.0, a.h - 1.0, accent);
+                    let level = cfg.level(m);
+                    if level > 0.0 {
+                        // Подсветка растекается слева направо.
+                        let width = 6.0 + (a.w - 10.0) * level;
+                        let alpha = (level.sqrt() * 255.0) as u32;
+                        rounded(c, a.x + 2.0, y, width, a.h - 1.0, alpha << 24 | c.accent);
                     }
                     if over {
                         c.fill(a.x + 2.0, y, a.w - 4.0, a.h - 1.0, soft);
@@ -691,7 +725,7 @@ impl Menu {
             c.text(tx + 5.0, ty + 3.0, about, 0xFF00_0000 | ink);
         }
 
-        let (cx, cy) = self.cursor;
+        let (cx, cy) = self.soft;
         for (color, o) in [(0xFF00_0000, 1.0), (0xFFFF_FFFF, 0.0)] {
             let p = |x: f32, y: f32| Point { x: cx + x, y: cy + y };
             c.out.push(Shape::Quad(QuadShape {

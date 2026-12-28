@@ -133,6 +133,7 @@ modules! {
         Notify "notify" "Notify" "Уведомления",
         ChatAlert "chatalert" "Chat Alert" "Твой ник в чате",
         Streamer "streamer" "Streamer" "Прячет координаты",
+        Optimizer "optimizer" "Optimizer" "Меньше нагрузки, больше FPS",
         BreakReminder "rest" "Rest Reminder" "Напоминает отдохнуть",
         VoidWarn "void" "Void Warn" "Близко бездна",
         BridgeHelper "bridge" "Bridge Help" "Угол и блоки для моста",
@@ -163,6 +164,8 @@ pub struct Config {
     pub binds: [u8; Module::ALL.len()],
     /// Своё место HUD-блока в долях экрана.
     pub hud: [Option<(f32, f32)>; ELEMENTS.len()],
+    /// Насколько функция проявилась, 0..1. Только для отрисовки.
+    pub levels: Vec<f32>,
 }
 
 impl Default for Config {
@@ -175,6 +178,7 @@ impl Default for Config {
             opts: std::array::from_fn(|i| OPTIONS[i].default),
             binds: [0; Module::ALL.len()],
             hud: [None; ELEMENTS.len()],
+            levels: Vec::new(),
         }
     }
 }
@@ -203,6 +207,21 @@ pub const PRESETS: [(&str, &[Module]); 4] = [
 ];
 
 impl Config {
+    pub fn level(&self, m: Module) -> f32 {
+        self.levels.get(m as usize).copied().unwrap_or(1.0)
+    }
+    /// Копия для отрисовки: выключенное ещё видно, пока тает; `hidden`
+    /// убирает функции (оптимизатор).
+    pub fn reveal(&mut self, hidden: &[Module]) {
+        for m in Module::ALL {
+            if self.level(*m) > 0.0 {
+                self.on |= 1 << *m as u32;
+            }
+        }
+        for m in hidden {
+            self.on &= !(1 << *m as u32);
+        }
+    }
     pub fn is_on(&self, m: Module) -> bool {
         self.on & (1 << m as u32) != 0
     }

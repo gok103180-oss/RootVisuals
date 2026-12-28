@@ -36,9 +36,12 @@ pub fn cosmetics(
     time: f32,
 ) {
     let up = |y: f64| [feet[0], feet[1] + y, feet[2]];
+    let mark = c.out.len();
     if third && cfg.is_on(Module::ChinaHat) {
         hat(c, cfg, camera, up(eye + 0.14), time);
     }
+    c.fade(mark, cfg.level(Module::ChinaHat), 0.0, 0.0);
+    let mark = c.out.len();
     if third && cfg.is_on(Module::Halo) {
         let rgb = color(c, cfg, Module::Halo, time);
         let bob = f64::from((time * 2.0).sin()) * 0.025;
@@ -46,9 +49,13 @@ pub fn cosmetics(
         let centre = up(eye + 0.36 + bob);
         halo(c, camera, centre, rgb, time);
     }
+    c.fade(mark, cfg.level(Module::Halo), 0.0, 0.0);
+    let mark = c.out.len();
     if third && cfg.is_on(Module::Wings) {
         wings(c, cfg, camera, up(eye - 0.3), yaw, time);
     }
+    c.fade(mark, cfg.level(Module::Wings), 0.0, 0.0);
+    let mark = c.out.len();
     if cfg.is_on(Module::AuraRings) {
         let rgb = color(c, cfg, Module::AuraRings, time);
         for i in 0..3 {
@@ -57,6 +64,8 @@ pub fn cosmetics(
             ring(c, camera, up(f64::from(t) * 1.8), 0.7, 20, 1.5, rgb | alpha << 24);
         }
     }
+    c.fade(mark, cfg.level(Module::AuraRings), 0.0, 0.0);
+    let mark = c.out.len();
     if cfg.is_on(Module::Spiral) {
         let rgb = color(c, cfg, Module::Spiral, time);
         for strand in 0..2 {
@@ -72,6 +81,7 @@ pub fn cosmetics(
             }
         }
     }
+    c.fade(mark, cfg.level(Module::Spiral), 0.0, 0.0);
 }
 
 /// Светлячки: плавают вокруг игрока и мигают.
@@ -143,10 +153,13 @@ pub fn boxes(c: &mut Canvas, cfg: &Config, camera: &Camera, feet: [f64; 3], ghos
             }
         }
     };
+    let mark = c.out.len();
     if third && cfg.is_on(Module::Hitbox) {
         let rgb = color(c, cfg, Module::Hitbox, time);
         draw(c, feet, 0xFF00_0000 | rgb);
     }
+    c.fade(mark, cfg.level(Module::Hitbox), 0.0, 0.0);
+    let mark = c.out.len();
     if cfg.is_on(Module::Afterimage) {
         let rgb = color(c, cfg, Module::Afterimage, time);
         let count = ghosts.len();
@@ -156,6 +169,7 @@ pub fn boxes(c: &mut Canvas, cfg: &Config, camera: &Camera, feet: [f64; 3], ghos
             }
         }
     }
+    c.fade(mark, cfg.level(Module::Afterimage), 0.0, 0.0);
 }
 
 /// Круг удара, стрелка взгляда, точка прицела и пройденный путь.
@@ -174,10 +188,13 @@ pub fn ground(
             line(c, a, b, width, argb);
         }
     };
+    let mark = c.out.len();
     if cfg.is_on(Module::ReachCircle) {
         let rgb = color(c, cfg, Module::ReachCircle, time);
         ring(c, camera, [feet[0], feet[1] + 0.05, feet[2]], 3.0, 40, 1.5, rgb | 0xB000_0000);
     }
+    c.fade(mark, cfg.level(Module::ReachCircle), 0.0, 0.0);
+    let mark = c.out.len();
     if cfg.is_on(Module::LookArrow) {
         let rgb = 0xE000_0000 | color(c, cfg, Module::LookArrow, time);
         let (sin, cos) = f64::from(yaw).to_radians().sin_cos();
@@ -187,6 +204,8 @@ pub fn ground(
         segment(c, at(2.2, 0.0), at(1.8, 0.3), 2.0, rgb);
         segment(c, at(2.2, 0.0), at(1.8, -0.3), 2.0, rgb);
     }
+    c.fade(mark, cfg.level(Module::LookArrow), 0.0, 0.0);
+    let mark = c.out.len();
     if cfg.is_on(Module::AimPoint)
         && let Some(p) = aim
     {
@@ -198,6 +217,8 @@ pub fn ground(
             segment(c, a, b, 1.5, rgb);
         }
     }
+    c.fade(mark, cfg.level(Module::AimPoint), 0.0, 0.0);
+    let mark = c.out.len();
     if cfg.is_on(Module::Breadcrumbs) {
         let rgb = color(c, cfg, Module::Breadcrumbs, time);
         for pair in crumbs.windows(2) {
@@ -209,6 +230,7 @@ pub fn ground(
             }
         }
     }
+    c.fade(mark, cfg.level(Module::Breadcrumbs), 0.0, 0.0);
 }
 
 /// Дождь, лепестки и пузыри вокруг игрока.
@@ -222,6 +244,7 @@ pub fn weather(c: &mut Canvas, cfg: &Config, camera: &Camera, at: [f64; 3], time
         if !cfg.is_on(module) {
             continue;
         }
+        let mark = c.out.len();
         let rgb = color(c, cfg, module, time);
         for i in 0..counts[cfg.opt(module, "count")] {
             let seed = f64::from(i) * 9.417 + f64::from(module as u32);
@@ -254,11 +277,13 @@ pub fn weather(c: &mut Canvas, cfg: &Config, camera: &Camera, at: [f64; 3], time
                 }
             }
         }
+        c.fade(mark, cfg.level(module), 0.0, 0.0);
     }
 }
 
 /// Сияние сверху и цифровой дождь по краям.
 pub fn sky(c: &mut Canvas, cfg: &Config, time: f32, w: f32, h: f32) {
+    let mark = c.out.len();
     if cfg.is_on(Module::Aurora) {
         let rgb = color(c, cfg, Module::Aurora, time);
         let step = w / 32.0;
@@ -272,6 +297,8 @@ pub fn sky(c: &mut Canvas, cfg: &Config, time: f32, w: f32, h: f32) {
             }
         }
     }
+    c.fade(mark, cfg.level(Module::Aurora), 0.0, 0.0);
+    let mark = c.out.len();
     if cfg.is_on(Module::Matrix) {
         let rgb = color(c, cfg, Module::Matrix, time);
         for column in 0..8 {
@@ -287,6 +314,7 @@ pub fn sky(c: &mut Canvas, cfg: &Config, time: f32, w: f32, h: f32) {
             }
         }
     }
+    c.fade(mark, cfg.level(Module::Matrix), 0.0, 0.0);
 }
 
 /// Шляпа: конус из долек разной яркости с ободком.

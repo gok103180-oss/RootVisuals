@@ -152,6 +152,8 @@ pub const OPTIONS: &[Opt] = options! {
     Some(Aurora), "color" "Color" COLORS, 0;
     Some(Matrix), "color" "Color" COLORS, 5;
     Some(BreakReminder), "every" "Every, min" &["15", "30", "60"], 1;
+    Some(Optimizer), "mode" "Mode" &["Low FPS only", "Always"], 1;
+    Some(Optimizer), "below" "Low FPS is" &["30", "45", "60", "90"], 1;
     Some(Waypoint), "color" "New color" COLORS, 2;
     Some(Waypoint), "beam" "Beam" &["Off", "On"], 1;
 };

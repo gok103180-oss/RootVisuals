@@ -19,15 +19,58 @@ pub struct Canvas {
 }
 
 impl Canvas {
-    fn new(cfg: &Config, time: f32) -> Canvas {
+    fn new(cfg: &Config, time: f32, colors: Option<[u32; 3]>) -> Canvas {
         let a = ([30, 50, 70, 85, 100][cfg.global("alpha")] * 255 / 100) << 24;
         let (name, back, accent, ink) = cfg.theme();
+        // Смена темы перетекает.
+        let [back, accent, ink] = colors.unwrap_or([back, accent, ink]);
         Canvas {
             out: Vec::new(),
             back: a | back,
             ink,
             accent: if name == "Rainbow" { options::rainbow(time) } else { accent },
             light: (back >> 16 & 255) > 128,
+        }
+    }
+    /// Делает фигуры с `from` прозрачнее в `a` раз и сдвигает.
+    pub fn fade(&mut self, from: usize, a: f32, dx: f32, dy: f32) {
+        if a >= 0.999 && dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        let dim = |color: u32, text: bool| {
+            let mut alpha = color >> 24;
+            // Текст без альфы игра рисует непрозрачным.
+            if text && alpha == 0 {
+                alpha = 255;
+            }
+            let alpha = (alpha as f32 * a.clamp(0.0, 1.0)) as u32;
+            color & 0x00FF_FFFF | if text { alpha.max(8) } else { alpha } << 24
+        };
+        let shift = |p: &mut Point| {
+            p.x += dx;
+            p.y += dy;
+        };
+        for shape in &mut self.out[from..] {
+            match shape {
+                Shape::Fill(f) => {
+                    f.rect.x += dx;
+                    f.rect.y += dy;
+                    f.color = dim(f.color, false);
+                }
+                Shape::Text(t) => {
+                    shift(&mut t.at);
+                    t.color = dim(t.color, true);
+                }
+                Shape::Item(i) => shift(&mut i.at),
+                Shape::Quad(q) => {
+                    shift(&mut q.corners.0);
+                    shift(&mut q.corners.1);
+                    shift(&mut q.corners.2);
+                    shift(&mut q.corners.3);
+                    q.color = dim(q.color, false);
+                }
+                _ => {}
+            }
         }
     }
     pub fn fill(&mut self, x: f32, y: f32, w: f32, h: f32, color: u32) {
@@ -106,8 +149,13 @@ fn facing(yaw: f32) -> &'static str {
 }
 
 pub fn hud(m: &RootVisuals) -> Vec<Shape> {
-    let cfg = &m.cfg;
-    let mut c = Canvas::new(cfg, m.session);
+    let mut shown = m.cfg.clone();
+    shown.levels = m.anim.levels();
+    if !m.menu.open {
+        shown.reveal(m.hidden());
+    }
+    let cfg = &shown;
+    let mut c = Canvas::new(cfg, m.session, m.anim.colors);
     let (w, h) = render::gui_size();
     let mut layout = Layout { w, h, used: [0.0; 5], moved: cfg.hud };
     let player = game::get_player();
@@ -146,30 +194,40 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         };
         Camera::view(m.menu.view, eye, p.yaw, p.pitch, wall, fov, w, h)
     });
-    screen(&mut c, m, w, h);
+    screen(&mut c, m, cfg, w, h);
     m.extra.overlay(&mut c, |md| cfg.is_on(md), cfg.opt(Module::Cinema, "height"), w, h);
     m.effects.draw(&mut c, cfg, camera.as_ref(), w, h);
+    let mark = c.out.len();
     if cfg.is_on(Module::SpeedLines) {
         let count = [14, 28, 48][cfg.opt(Module::SpeedLines, "count")];
         effects::speed_lines(&mut c, count, m.speed, m.session, w, h);
     }
+    let a = cfg.level(Module::SpeedLines);
+    c.fade(mark, a, 0.0, 0.0);
 
     if let (Some(p), Some(camera)) = (&player, &camera) {
         let at = m.feet;
         let eye = [at[0], at[1] + m.eye, at[2]];
         let time = m.session;
+        let mark = c.out.len();
         if cfg.is_on(Module::Waypoint) {
             let beam = cfg.opt(Module::Waypoint, "beam") == 1;
             waypoints::draw(&mut c, camera, &m.waypoints, at, &p.dimension, beam, time);
         }
+        c.fade(mark, cfg.level(Module::Waypoint), 0.0, 0.0);
+        let mark = c.out.len();
         if cfg.is_on(Module::DeathPoint)
             && let Some(death) = m.extra.death
         {
             m.extra.marker(&mut c, camera, death, at, "Death");
         }
+        c.fade(mark, cfg.level(Module::DeathPoint), 0.0, 0.0);
+        let mark = c.out.len();
         if cfg.is_on(Module::Compass) {
             m.extra.compass(&mut c, p.yaw, w);
         }
+        c.fade(mark, cfg.level(Module::Compass), 0.0, 0.0);
+        let mark = c.out.len();
         if cfg.is_on(Module::Tracers) {
             let marks = m
                 .waypoints
@@ -185,9 +243,12 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
                 }
             }
         }
+        c.fade(mark, cfg.level(Module::Tracers), 0.0, 0.0);
+        let mark = c.out.len();
         if cfg.is_on(Module::Orbit) {
             effects::orbit(&mut c, cfg, camera, at, time);
         }
+        c.fade(mark, cfg.level(Module::Orbit), 0.0, 0.0);
         features::cosmetics(&mut c, cfg, camera, at, m.eye, p.yaw, m.menu.view != 0, time);
         features::boxes(&mut c, cfg, camera, at, &m.ghosts, m.menu.view != 0, time);
         let aim = cfg
@@ -197,17 +258,24 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
             .map(|hit| [hit.x, hit.y, hit.z]);
         features::ground(&mut c, cfg, camera, at, p.yaw, aim, &m.crumbs, time);
         features::weather(&mut c, cfg, camera, at, time);
+        let mark = c.out.len();
         if cfg.is_on(Module::Fireflies) {
             features::fireflies(&mut c, cfg, camera, at, time);
         }
+        c.fade(mark, cfg.level(Module::Fireflies), 0.0, 0.0);
+        let mark = c.out.len();
         if cfg.is_on(Module::ChunkBorder) {
             let tall = [6.0, 12.0, 32.0][cfg.opt(Module::ChunkBorder, "height")];
             let rgb = options::rgb(cfg.opt(Module::ChunkBorder, "color"), c.accent, time);
             effects::chunk_border(&mut c, camera, at, tall, rgb);
         }
+        c.fade(mark, cfg.level(Module::ChunkBorder), 0.0, 0.0);
+        let mark = c.out.len();
         if cfg.is_on(Module::WorldParticles) {
             effects::world_particles(&mut c, cfg, camera, at, time);
         }
+        c.fade(mark, cfg.level(Module::WorldParticles), 0.0, 0.0);
+        let mark = c.out.len();
         if cfg.is_on(Module::BlockOverlay)
             && let Some(hit) = game::raycast(5.0)
         {
@@ -219,6 +287,8 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
             }
             effects::block_box(&mut c, camera, block, width, 0xFF00_0000 | rgb);
         }
+        c.fade(mark, cfg.level(Module::BlockOverlay), 0.0, 0.0);
+        let mark = c.out.len();
         if cfg.is_on(Module::Trajectory)
             && let Some(item) = input::held()
         {
@@ -239,43 +309,47 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
             let rgb = options::rgb(cfg.opt(Module::Trajectory, "color"), c.accent, time);
             effects::trajectory(&mut c, camera, &throw, &item.id, rgb);
         }
+        c.fade(mark, cfg.level(Module::Trajectory), 0.0, 0.0);
     }
     features::sky(&mut c, cfg, m.session, w, h);
+    let mark = c.out.len();
     if cfg.is_on(Module::Stars) {
         let count = [20, 40, 80][cfg.opt(Module::Stars, "count")];
         features::stars(&mut c, count, m.session, w, h);
     }
+    let a = cfg.level(Module::Stars);
+    c.fade(mark, a, 0.0, 0.0);
 
     // Текстовый блок: вотермарка и информация.
     let mut lines = Vec::new();
     if cfg.is_on(Module::Watermark) {
-        lines.push(cfg.name.clone());
+        lines.push((Module::Watermark, cfg.name.clone()));
     }
     if cfg.is_on(Module::Fps) {
-        lines.push(format!("{} FPS", render::frame_stats().fps));
+        lines.push((Module::Fps, format!("{} FPS", render::frame_stats().fps)));
     }
     if let Some(p) = &player {
         if cfg.is_on(Module::Coords) && !cfg.is_on(Module::Streamer) {
-            lines.push(format!("XYZ {} {} {}", p.x.floor(), p.y.floor(), p.z.floor()));
+            lines.push((Module::Coords, format!("XYZ {} {} {}", p.x.floor(), p.y.floor(), p.z.floor())));
         }
         if cfg.is_on(Module::Angles) {
             let yaw = (p.yaw + 180.0).rem_euclid(360.0) - 180.0;
-            lines.push(format!("Yaw {yaw:.1}  Pitch {:.1}", p.pitch));
+            lines.push((Module::Angles, format!("Yaw {yaw:.1}  Pitch {:.1}", p.pitch)));
         }
         if cfg.is_on(Module::Direction) {
-            lines.push(facing(p.yaw).to_string());
+            lines.push((Module::Direction, facing(p.yaw).to_string()));
         }
         if cfg.is_on(Module::Speed) {
-            lines.push(format!("{:.1} b/s", m.speed));
+            lines.push((Module::Speed, format!("{:.1} b/s", m.speed)));
         }
     }
     if let Some(p) = &player {
         if cfg.is_on(Module::Chunk) && !cfg.is_on(Module::Streamer) {
-            lines.push(format!(
+            lines.push((Module::Chunk, format!(
                 "Chunk {} {}",
                 (p.x / 16.0).floor(),
                 (p.z / 16.0).floor()
-            ));
+            )));
         }
         if cfg.is_on(Module::Nether) && !cfg.is_on(Module::Streamer) {
             let (name, k) = if p.dimension.ends_with("the_nether") {
@@ -283,36 +357,36 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
             } else {
                 ("Nether", 0.125)
             };
-            lines.push(format!("{name} {} {}", (p.x * k).floor(), (p.z * k).floor()));
+            lines.push((Module::Nether, format!("{name} {} {}", (p.x * k).floor(), (p.z * k).floor())));
         }
     }
     if cfg.is_on(Module::Day)
         && let Some(t) = game::get_clock()
     {
-        lines.push(format!("Day {}", t.day_time / 24000 + 1));
+        lines.push((Module::Day, format!("Day {}", t.day_time / 24000 + 1)));
     }
     if cfg.is_on(Module::Stats) {
-        lines.push(format!(
+        lines.push((Module::Stats, format!(
             "Jumps {}  Deaths {}  {:.0}m",
             m.extra.jumps, m.extra.deaths, m.extra.distance
-        ));
+        )));
     }
     if cfg.is_on(Module::Combo) && m.extra.combo > 0 {
-        lines.push(format!("Crit x{}", m.extra.combo));
+        lines.push((Module::Combo, format!("Crit x{}", m.extra.combo)));
     }
     let hms = |s: f32| {
         let s = s as u64;
         format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
     };
     if cfg.is_on(Module::SessionTimer) {
-        lines.push(format!("Session {}", hms(m.session)));
+        lines.push((Module::SessionTimer, format!("Session {}", hms(m.session))));
     }
     if cfg.is_on(Module::Stopwatch) {
-        lines.push(format!("Stopwatch {}.{}", hms(m.stopwatch), (m.stopwatch * 10.0) as u64 % 10));
+        lines.push((Module::Stopwatch, format!("Stopwatch {}.{}", hms(m.stopwatch), (m.stopwatch * 10.0) as u64 % 10)));
     }
     if cfg.is_on(Module::Cps) {
         let (l, r) = input::clicks_per_second();
-        lines.push(format!("CPS {l} | {r}"));
+        lines.push((Module::Cps, format!("CPS {l} | {r}")));
     }
     if cfg.is_on(Module::MoveState) && player.is_some() {
         let held = |name: &str| input::mapping(name).is_some_and(|m| m.down);
@@ -329,17 +403,17 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         } else {
             "Standing"
         };
-        lines.push(state.into());
+        lines.push((Module::MoveState, state.into()));
     }
     if cfg.is_on(Module::FallDistance) && m.fall > 0.5 {
-        lines.push(format!("Fall {:.1}", m.fall));
+        lines.push((Module::FallDistance, format!("Fall {:.1}", m.fall)));
     }
     if cfg.is_on(Module::Reach)
         && let Some(p) = &player
         && let Some(hit) = game::raycast(128.0)
     {
         let d = ((hit.x - p.x).powi(2) + (hit.y - p.y - EYE).powi(2) + (hit.z - p.z).powi(2)).sqrt();
-        lines.push(format!("Look {d:.1}m"));
+        lines.push((Module::Reach, format!("Look {d:.1}m")));
     }
     if cfg.is_on(Module::NightTimer)
         && let Some(t) = game::get_clock()
@@ -352,47 +426,54 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
             ("Night", (13000 + 24000 - now) % 24000)
         };
         let s = left / 20;
-        lines.push(format!("{name} in {}:{:02}", s / 60, s % 60));
+        lines.push((Module::NightTimer, format!("{name} in {}:{:02}", s / 60, s % 60)));
     }
     if cfg.is_on(Module::MaxSpeed) {
-        lines.push(format!("Max {:.1} b/s", m.max_speed));
+        lines.push((Module::MaxSpeed, format!("Max {:.1} b/s", m.max_speed)));
     }
     if cfg.is_on(Module::Time) {
         let s = m.session as u64;
         let world = game::get_clock().map_or_else(String::new, |t| format!("{}  ", clock(t.day_time)));
-        lines.push(format!("{world}{}:{:02}", s / 60, s % 60));
+        lines.push((Module::Time, format!("{world}{}:{:02}", s / 60, s % 60)));
     }
-    let wide = lines.iter().map(|l| render::text_width(l) + 10.0).fold(0.0, f32::max);
+    let wide = lines.iter().map(|l| render::text_width(&l.1) + 10.0).fold(0.0, f32::max);
     let tall = lines.len() as f32 * 13.0;
     let moved = cfg.hud[0].map(|(fx, fy)| (fx * (w - wide), fy * (h - tall)));
-    for (row, line) in lines.into_iter().enumerate() {
+    for (row, (module, line)) in lines.into_iter().enumerate() {
         let width = render::text_width(&line) + 10.0;
         let (x, y) = match moved {
             Some((x, y)) => (x, y + row as f32 * 13.0),
             None => layout.place(Anchor::TopLeft, width, 13.0),
         };
+        let mark = c.out.len();
         c.fill(x, y, width, 13.0, c.back);
         c.fill(x, y, 2.0, 13.0, solid);
         c.text(x + 6.0, y + 3.0, &line, ink);
+        let a = cfg.level(module);
+        c.fade(mark, a, (a - 1.0) * 30.0, 0.0);
     }
 
     // Status HUD: здоровье и голод в стиле target hud.
+    let mark = c.out.len();
     if cfg.is_on(Module::Status)
         && let Some(p) = &player
     {
         let (x, y) = layout.element("status", Anchor::BottomLeft, 110.0, 32.0);
         c.card(x, y, 110.0, 32.0);
-        c.text(x + 5.0, y + 5.0, &format!("HP {:.1}", p.health), ink);
+        c.text(x + 5.0, y + 5.0, &format!("HP {:.1}", m.anim.health), ink);
         let food = format!("Food {}", p.food);
         c.text(x + 105.0 - render::text_width(&food), y + 5.0, &food, ink);
-        for (row, part) in [p.health / 20.0, p.food as f32 / 20.0].into_iter().enumerate() {
+        for (row, part) in [m.anim.health / 20.0, m.anim.food / 20.0].into_iter().enumerate() {
             let bar_y = y + 18.0 + row as f32 * 7.0;
             c.fill(x + 5.0, bar_y, 100.0, 4.0, 0x8080_8080);
             c.fill(x + 5.0, bar_y, 100.0 * part.clamp(0.0, 1.0), 4.0, solid);
         }
     }
+    let a = cfg.level(Module::Status);
+    c.fade(mark, a, (a - 1.0) * 30.0, 0.0);
 
     // Предмет в руке.
+    let mark = c.out.len();
     if cfg.is_on(Module::Item)
         && let Some(item) = input::held()
     {
@@ -408,8 +489,11 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         }));
         c.text(x + 23.0, y + 6.0, &label, ink);
     }
+    let a = cfg.level(Module::Item);
+    c.fade(mark, a, (1.0 - a) * 30.0, 0.0);
 
     // Блок, на который смотришь.
+    let mark = c.out.len();
     if cfg.is_on(Module::Block)
         && let Some(hit) = game::raycast(5.0)
     {
@@ -423,12 +507,18 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         c.card(x, y, width, 16.0);
         c.text(x + 6.0, y + 4.0, &short, ink);
     }
+    let a = cfg.level(Module::Block);
+    c.fade(mark, a, 0.0, (1.0 - a) * 12.0);
 
+    let mark = c.out.len();
     if cfg.is_on(Module::Keystrokes) {
-        keystrokes(&mut c, &mut layout);
+        keystrokes(&mut c, &mut layout, &m.anim.keys);
     }
+    let a = cfg.level(Module::Keystrokes);
+    c.fade(mark, a, (a - 1.0) * 30.0, 0.0);
 
     let (cx, cy) = ((w / 2.0).floor(), (h / 2.0).floor());
+    let mark = c.out.len();
     if cfg.is_on(Module::Crosshair) && m.menu.view == 0 {
         // После удара прицел расходится и плавно сжимается.
         let s = [2.0, 3.0, 4.0, 6.0, 8.0, 10.0][cfg.opt(Module::Crosshair, "size")];
@@ -472,6 +562,8 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
             c.fill(cx + x, cy + y, rw, rh, tone);
         }
     }
+    let a = cfg.level(Module::Crosshair);
+    c.fade(mark, a, 0.0, 0.0);
     if m.click_flash > 0.0 {
         for i in 4..8 {
             let i = i as f32;
@@ -481,6 +573,7 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         }
     }
 
+    let mark = c.out.len();
     if cfg.is_on(Module::Cooldown) {
         let (passed, total) = m.extra.swing_time;
         if total > 0.0 && passed < total {
@@ -491,15 +584,20 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
             c.text(cx + 12.0, cy - 4.0, &format!("{:.1}s", m.extra.item_wait), ink);
         }
     }
+    let a = cfg.level(Module::Cooldown);
+    c.fade(mark, a, 0.0, 0.0);
     if m.effects.crit_left > 0.0 {
         c.text(cx - render::text_width("CRIT!") / 2.0, cy - 24.0, "CRIT!", 0xFF_FFFF);
     }
+    let mark = c.out.len();
     if cfg.is_on(Module::FoodWarn) && player.as_ref().is_some_and(|p| p.food <= [4, 6, 10, 14][cfg.opt(Module::FoodWarn, "below")]) {
         let text = "Low food!";
         let width = render::text_width(text) + 10.0;
         c.card(cx - width / 2.0, cy - 48.0, width, 14.0);
         c.text(cx - width / 2.0 + 5.0, cy - 44.0, text, ink);
     }
+    let a = cfg.level(Module::FoodWarn);
+    c.fade(mark, a, 0.0, (1.0 - a) * 12.0);
     if m.toast.1 > 0.0 {
         let width = render::text_width(&m.toast.0) + 12.0;
         let slide = (m.toast.1 * 4.0).min(1.0);
@@ -508,6 +606,7 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         c.text(x + 6.0, y + 4.0, &m.toast.0, ink);
     }
 
+    let mark = c.out.len();
     if cfg.is_on(Module::BridgeHelper)
         && let Some(p) = &player
         && p.pitch > 45.0
@@ -519,6 +618,8 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         let color = if good { 0xFF50_E070 } else { 0xFFFF_9530 };
         c.text(cx + 12.0, cy + 8.0, &text, color);
     }
+    let a = cfg.level(Module::BridgeHelper);
+    c.fade(mark, a, 0.0, 0.0);
     if cfg.is_on(Module::VoidWarn)
         && player.as_ref().is_some_and(|p| {
             (p.dimension.ends_with("overworld") && p.y < -58.0) || (p.dimension.ends_with("the_end") && p.y < 40.0)
@@ -527,18 +628,25 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
     {
         c.text(cx - render::text_width("VOID!") / 2.0, cy - 60.0, "VOID!", 0xFFFF_4040);
     }
+    let mark = c.out.len();
     if cfg.is_on(Module::HpText)
         && let Some(p) = &player
     {
         let text = format!("{:.1} HP", p.health);
         c.text(cx - render::text_width(&text) / 2.0, cy + 15.0, &text, 0xFF00_0000 | c.accent);
     }
+    let a = cfg.level(Module::HpText);
+    c.fade(mark, a, 0.0, (1.0 - a) * 12.0);
+    let mark = c.out.len();
     if cfg.is_on(Module::ItemCount)
         && let Some(item) = input::held()
     {
         let text = format!("x{}", item.count);
         c.text(cx - render::text_width(&text) / 2.0, h - 52.0, &text, 0xFFFF_FFFF);
     }
+    let a = cfg.level(Module::ItemCount);
+    c.fade(mark, a, 0.0, (1.0 - a) * 12.0);
+    let mark = c.out.len();
     if cfg.is_on(Module::Island) {
         let time = game::get_clock().map_or_else(String::new, |t| format!("  |  {}", clock(t.day_time)));
         let text = format!("{}  |  {} FPS{time}", cfg.name, render::frame_stats().fps);
@@ -549,6 +657,9 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         c.fill(cx - width / 4.0, y + 13.0, width / 2.0, 1.0, 0xFF00_0000 | c.accent);
         c.text((w - width) / 2.0 + 8.0, y + 3.0, &text, ink);
     }
+    let a = cfg.level(Module::Island);
+    c.fade(mark, a, 0.0, (a - 1.0) * 12.0);
+    let mark = c.out.len();
     if cfg.is_on(Module::WaypointArrow)
         && let Some(p) = &player
         && let Some(i) = m.waypoints.nearest(m.feet, &p.dimension)
@@ -566,16 +677,25 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         effects::line(&mut c, at(-6.0, 6.0), at(0.0, 2.0), 2.0, rgb);
         effects::line(&mut c, at(6.0, 6.0), at(0.0, 2.0), 2.0, rgb);
     }
+    let a = cfg.level(Module::WaypointArrow);
+    c.fade(mark, a, 0.0, 0.0);
+    let mark = c.out.len();
     if cfg.is_on(Module::SpeedGraph) {
         let (x, y) = layout.element("speedgraph", Anchor::BottomRight, 90.0, 34.0);
         let label = format!("Speed {:.1}", m.speed);
         features::graph(&mut c, x, y, &m.speed_history, &label);
     }
+    let a = cfg.level(Module::SpeedGraph);
+    c.fade(mark, a, (1.0 - a) * 30.0, 0.0);
+    let mark = c.out.len();
     if cfg.is_on(Module::FpsGraph) {
         let (x, y) = layout.element("fpsgraph", Anchor::BottomRight, 90.0, 34.0);
         let label = format!("FPS {}", render::frame_stats().fps);
         features::graph(&mut c, x, y, &m.fps_history, &label);
     }
+    let a = cfg.level(Module::FpsGraph);
+    c.fade(mark, a, (1.0 - a) * 30.0, 0.0);
+    let mark = c.out.len();
     if cfg.is_on(Module::WaypointList) && !m.waypoints.list.is_empty() {
         let tall = m.waypoints.list.len() as f32 * 10.0 + 6.0;
         let (x, y) = layout.element("wplist", Anchor::TopLeft, 110.0, tall);
@@ -593,6 +713,9 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
             c.text(x + 13.0, ry, &text, ink);
         }
     }
+    let a = cfg.level(Module::WaypointList);
+    c.fade(mark, a, (a - 1.0) * 30.0, 0.0);
+    let mark = c.out.len();
     if cfg.is_on(Module::Heartbeat)
         && player.as_ref().is_some_and(|p| {
             p.health > 0.0 && p.health <= [4.0, 6.0, 8.0, 10.0][cfg.opt(Module::Heartbeat, "below")]
@@ -610,8 +733,11 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
             c.fill(w - k - 4.0, k + 4.0, 4.0, h - k * 2.0 - 8.0, color);
         }
     }
+    let a = cfg.level(Module::Heartbeat);
+    c.fade(mark, a, 0.0, 0.0);
 
     // Мало здоровья: рамка по краям.
+    let mark = c.out.len();
     if cfg.is_on(Module::LowHealth)
         && player.as_ref().is_some_and(|p| p.health > 0.0 && p.health <= [4.0, 6.0, 8.0, 10.0][cfg.opt(Module::LowHealth, "below")])
     {
@@ -624,6 +750,8 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
             c.fill(x, y, rw, rh, 0xC0FF_FFFF);
         }
     }
+    let a = cfg.level(Module::LowHealth);
+    c.fade(mark, a, 0.0, 0.0);
 
     // Список включённых функций.
     if cfg.is_on(Module::ModuleList) {
@@ -648,12 +776,16 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
             if y > h - 14.0 {
                 break;
             }
+            let mark = c.out.len();
             c.fill(x, y, tw + 8.0, 11.0, c.back);
             // Полоска переливается сверху вниз.
             let glow = 0.65 + 0.35 * (m.session * 3.0 - row as f32 * 0.5).sin();
             let bar = ((glow * 255.0) as u32) << 24 | c.accent;
             c.fill(x + tw + 6.0, y, 2.0, 11.0, bar);
             c.text(x + 3.0, y + 2.0, name, ink);
+            let a = Module::ALL.iter().find(|md| md.title() == name).map_or(1.0, |md| cfg.level(*md));
+            let a = a.min(cfg.level(Module::ModuleList));
+            c.fade(mark, a, (1.0 - a) * (tw + 8.0), 0.0);
         }
     }
 
@@ -662,8 +794,7 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
     c.out
 }
 
-fn keystrokes(c: &mut Canvas, layout: &mut Layout) {
-    let down = |name: &str| input::mapping(name).is_some_and(|m| m.down);
+fn keystrokes(c: &mut Canvas, layout: &mut Layout, glow: &[f32; 6]) {
     let (lmb, rmb) = input::clicks_per_second();
     let (ox, oy) = layout.element("keys", Anchor::BottomLeft, 64.0, 58.0);
     let keys = [
@@ -674,20 +805,21 @@ fn keystrokes(c: &mut Canvas, layout: &mut Layout) {
         (0.0, 44.0, 31.0, format!("L {lmb}"), "key.attack"),
         (33.0, 44.0, 31.0, format!("R {rmb}"), "key.use"),
     ];
-    for (x, y, kw, label, mapping) in keys {
+    for ((x, y, kw, label, _), glow) in keys.into_iter().zip(glow) {
         let kh = if y == 44.0 { 14.0 } else { 20.0 };
-        let held = down(mapping);
-        let solid = 0xFF00_0000 | c.ink;
-        let color = if held { c.back } else { c.ink };
-        c.fill(ox + x, oy + y, kw, kh, if held { solid } else { c.back });
+        c.fill(ox + x, oy + y, kw, kh, c.back);
+        // Нажатие вспыхивает и плавно гаснет.
+        let flash = ((glow * 220.0) as u32) << 24 | c.accent;
+        c.fill(ox + x, oy + y, kw, kh, flash);
         let tw = render::text_width(&label);
-        c.text(ox + x + ((kw - tw) / 2.0).floor(), oy + y + ((kh - 8.0) / 2.0).floor(), &label, color & 0xFF_FFFF);
+        let color = if *glow > 0.5 { c.back & 0xFF_FFFF } else { c.ink };
+        c.text(ox + x + ((kw - tw) / 2.0).floor(), oy + y + ((kh - 8.0) / 2.0).floor(), &label, color);
     }
 }
 
 /// Эффекты на весь экран, под остальным HUD.
-fn screen(c: &mut Canvas, m: &RootVisuals, w: f32, h: f32) {
-    let on = |md| m.cfg.is_on(md);
+fn screen(c: &mut Canvas, m: &RootVisuals, cfg: &Config, w: f32, h: f32) {
+    let on = |md| cfg.is_on(md);
     // Подкраска вместо смены времени: ничего в мире не меняет.
     if on(Module::TimeChanger) && m.cfg.opt(Module::TimeChanger, "mode") == 1 {
         let tint = [0x20FF_D9A0, 0x0000_0000, 0x40FF_7A20, 0x6010_1850, 0x9005_0A30]
@@ -695,21 +827,26 @@ fn screen(c: &mut Canvas, m: &RootVisuals, w: f32, h: f32) {
         c.fill(0.0, 0.0, w, h, tint);
     }
     let power = |md| [0.6, 1.0, 1.7][m.cfg.opt(md, "power")];
+    let mark = c.out.len();
     if on(Module::Dim) {
         let alpha = (48.0 * power(Module::Dim)) as u32;
         c.fill(0.0, 0.0, w, h, alpha << 24);
     }
+    c.fade(mark, cfg.level(Module::Dim), 0.0, 0.0);
     let edges = |c: &mut Canvas, from: f32, size: f32, color: u32| {
         c.fill(from, from, w - from * 2.0, size, color);
         c.fill(from, h - from - size, w - from * 2.0, size, color);
         c.fill(from, from + size, size, h - (from + size) * 2.0, color);
         c.fill(w - from - size, from + size, size, h - (from + size) * 2.0, color);
     };
+    let mark = c.out.len();
     if on(Module::Vignette) {
         for i in 0..6u32 {
             edges(c, i as f32 * 5.0, 5.0, (((0x60 - i * 0x10) as f32 * power(Module::Vignette)) as u32) << 24);
         }
     }
+    c.fade(mark, cfg.level(Module::Vignette), 0.0, 0.0);
+    let mark = c.out.len();
     if on(Module::Glow) {
         let pulse = 0.5 + 0.5 * (m.session * [1.2, 2.5, 5.0][m.cfg.opt(Module::Glow, "speed")]).sin();
         for i in 0..4u32 {
@@ -718,6 +855,7 @@ fn screen(c: &mut Canvas, m: &RootVisuals, w: f32, h: f32) {
             edges(c, i as f32 * 2.0, 2.0, color);
         }
     }
+    c.fade(mark, cfg.level(Module::Glow), 0.0, 0.0);
     if on(Module::Scope) && m.zooming {
         let side = (w - h) / 2.0;
         if side > 0.0 {
@@ -727,6 +865,7 @@ fn screen(c: &mut Canvas, m: &RootVisuals, w: f32, h: f32) {
         c.fill(side.max(0.0), h / 2.0, w - side.max(0.0) * 2.0, 1.0, 0x80FF_FFFF);
         c.fill(w / 2.0, 0.0, 1.0, h, 0x80FF_FFFF);
     }
+    let mark = c.out.len();
     if on(Module::Hotbar) {
         // Полоска бежит над хотбаром.
         let x = w / 2.0 - 91.0;
@@ -734,4 +873,5 @@ fn screen(c: &mut Canvas, m: &RootVisuals, w: f32, h: f32) {
         c.fill(x, h - 24.0, 182.0, 1.0, 0x6000_0000 | c.accent);
         c.fill(x + t, h - 24.0, 40.0, 2.0, 0xFF00_0000 | c.accent);
     }
+    c.fade(mark, cfg.level(Module::Hotbar), 0.0, 0.0);
 }

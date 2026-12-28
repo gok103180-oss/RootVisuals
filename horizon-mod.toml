@@ -1,6 +1,6 @@
 id = "rootvisuals"
 name = "RootVisuals"
-version = "0.10.0"
+version = "0.11.0"
 description = "Black and white visuals. Right Shift or /rv opens the menu."
 authors = ["gok103180-oss"]
 api = "0.1"

@@ -1,4 +1,5 @@
 //! RootVisuals: визуалы для Horizon Android 0.7.8.
+mod anim;
 mod blocks;
 mod config;
 mod draw;
@@ -91,7 +92,16 @@ pub struct RootVisuals {
     ghost_wait: f32,
     pub max_speed: f64,
     rest: f32,
+    pub anim: anim::Anim,
+    /// Сколько секунд оптимизатор ещё держит лёгкий режим.
+    lite: f32,
 }
+
+/// Что оптимизатор убирает с экрана.
+const HEAVY: [Module; 10] = [
+    Module::Rain, Module::Sakura, Module::Bubbles, Module::WorldParticles, Module::Fireflies,
+    Module::Stars, Module::Matrix, Module::Aurora, Module::Afterimage, Module::Vignette,
+];
 
 impl RootVisuals {
     /// Сила выстрела из лука по времени натяжения; без натяжения — полная.
@@ -103,6 +113,24 @@ impl RootVisuals {
         ((f * f + 2.0 * f) / 3.0).clamp(0.05, 1.0)
     }
 
+    pub fn hidden(&self) -> &'static [Module] {
+        if self.lite > 0.0 { &HEAVY } else { &[] }
+    }
+
+    fn optimize(&mut self, seconds: f32) {
+        self.lite = (self.lite - seconds).max(0.0);
+        if !self.cfg.is_on(Module::Optimizer) {
+            self.lite = 0.0;
+            return;
+        }
+        let limit = [30, 45, 60, 90][self.cfg.opt(Module::Optimizer, "below")];
+        let slow = render::frame_stats().fps < limit;
+        // Держим несколько секунд, чтобы эффекты не мигали.
+        if self.cfg.opt(Module::Optimizer, "mode") == 1 || slow {
+            self.lite = 6.0;
+        }
+    }
+
     pub fn notify(&mut self, text: String) {
         self.toast = (text, 2.5);
     }
@@ -110,14 +138,16 @@ impl RootVisuals {
     /// Всё, что надо поменять после изменения настроек.
     pub fn apply(&mut self) {
         self.cfg.save();
-        render::set_minimap(self.cfg.is_on(Module::Minimap).then(|| Minimap {
+        // Миникарта и дальний ландшафт дорогие: оптимизатор «Always» их гасит.
+        let full = !(self.cfg.is_on(Module::Optimizer) && self.cfg.opt(Module::Optimizer, "mode") == 1);
+        render::set_minimap((full && self.cfg.is_on(Module::Minimap)).then(|| Minimap {
             corner: Corner::TopRight,
             size: [64.0, 80.0, 112.0][self.cfg.opt(Module::Minimap, "size")],
             blocks_per_pixel: 1.0,
             rotate: true,
             round: self.cfg.opt(Module::Minimap, "shape") == 1,
         }));
-        render::set_far_terrain(self.cfg.is_on(Module::FarTerrain).then(|| FarTerrain {
+        render::set_far_terrain((full && self.cfg.is_on(Module::FarTerrain)).then(|| FarTerrain {
             distance: [64, 128, 256][self.cfg.opt(Module::FarTerrain, "distance")],
             reduced: true,
         }));
@@ -410,6 +440,8 @@ impl Mod for RootVisuals {
     fn frame(&mut self, seconds: f32) {
         self.session += seconds;
         self.smooth(seconds);
+        self.optimize(seconds);
+        self.anim.age(&self.cfg, seconds);
         self.click_flash = (self.click_flash - seconds).max(0.0);
         self.effects.age(seconds);
         self.extra.age(seconds);
