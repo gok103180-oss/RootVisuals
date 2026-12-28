@@ -30,13 +30,14 @@ pub struct RootVisuals {
     /// Высота глаз и множитель FOV при беге, тоже плавные.
     pub eye: f64,
     pub fov_mod: f32,
-    air: bool,
+    /// Изменение высоты за прошлый тик и был ли нажат прыжок с тех пор.
+    last_dy: f64,
+    jumped: bool,
     /// Уведомление и сколько секунд ему осталось.
     pub toast: (String, f32),
     night_applied: bool,
     pub zooming: bool,
     attack_was_down: bool,
-    jump_was_down: bool,
     pub effects: effects::Effects,
     pub extra: extra::Extra,
     /// Расширение прицела после удара, 1..0.
@@ -213,29 +214,36 @@ impl Mod for RootVisuals {
         let previous = self.last_pos;
         self.last_pos = pos;
         if let Some(p) = game::get_player() {
-            self.grounded = (p.y - self.last_y).abs() < 0.001;
-            self.falling = p.y < self.last_y - 0.05;
+            let dy = p.y - self.last_y;
+            self.grounded = dy.abs() < 0.001;
+            self.falling = dy < -0.05;
+            let at = [p.x, p.y, p.z];
+            // При прыжках подряд игрок не стоит на земле ни одного целого тика,
+            // поэтому прыжок виден как резкий взлёт после падения или стояния.
+            let jump = self.jumped && dy > 0.2 && self.last_dy < 0.05;
+            let landed = self.last_dy < -0.1 && dy > self.last_dy + 0.1 && (dy > -0.05 || jump);
+            if jump {
+                let ground = previous.map_or(at, |(x, z)| [x, self.last_y, z]);
+                if self.cfg.is_on(Module::JumpCircle) {
+                    self.effects.jump(ground);
+                }
+                self.extra.jumps += 1;
+            } else if landed && self.cfg.is_on(Module::LandCircle) {
+                self.effects.jump(at);
+            }
+            self.jumped = input::mapping("key.jump").is_some_and(|m| m.down);
+            self.last_dy = dy;
             self.last_y = p.y;
-            self.extra.health(p.health, [p.x, p.y, p.z]);
-            if let Some((lx, lz)) = self.last_pos.zip(previous).map(|(_, old)| old) {
+            self.extra.health(p.health, at);
+            if let Some((lx, lz)) = previous {
                 let step = (p.x - lx).hypot(p.z - lz);
                 // Телепорты не считаем.
                 if step < 10.0 {
                     self.extra.distance += step;
                 }
             }
-            let at = [p.x, p.y, p.z];
-            if self.cfg.is_on(Module::Trail) {
-                self.effects.step_to(at);
-            }
             if self.cfg.is_on(Module::Footprints) && self.grounded {
                 self.effects.footprint(at, p.yaw);
-            }
-            // Приземление: были в воздухе и перестали падать.
-            if !self.grounded {
-                self.air = true;
-            } else if std::mem::take(&mut self.air) && self.cfg.is_on(Module::LandCircle) {
-                self.effects.jump(at);
             }
         }
         self.last_tick = tick;
@@ -270,14 +278,12 @@ impl Mod for RootVisuals {
                 self.click();
             }
         }
-        let jump = down("key.jump");
-        if jump && !self.jump_was_down && self.grounded && !self.menu.open {
-            if let Some(p) = game::get_player() {
-                self.effects.jump([p.x, p.y, p.z]);
-                self.extra.jumps += 1;
-            }
+        // Зажатый или быстро нажатый прыжок запоминаем до тика.
+        self.jumped |= down("key.jump") && !self.menu.open;
+        // След пишется каждый кадр по плавной позиции.
+        if self.cfg.is_on(Module::Trail) && !self.menu.open {
+            self.effects.step_to(self.feet);
         }
-        self.jump_was_down = jump;
         self.attack_was_down = attack;
         if use_ && !self.use_was_down {
             if let Some(item) = input::held() {

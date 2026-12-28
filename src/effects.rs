@@ -61,10 +61,10 @@ impl Effects {
     }
     pub fn step_to(&mut self, at: [f64; 3]) {
         let far = self.trail.last().is_none_or(|(p, _)| {
-            (p[0] - at[0]).hypot(p[2] - at[2]) > 0.25
+            (p[0] - at[0]).hypot(p[2] - at[2]) > 0.12 || (p[1] - at[1]).abs() > 0.12
         });
         if far {
-            if self.trail.len() >= 24 {
+            if self.trail.len() >= 72 {
                 self.trail.remove(0);
             }
             self.trail.push((at, 0.0));
@@ -141,19 +141,13 @@ impl Effects {
                 let t = age / RING_LIFE;
                 let radius = 0.4 + f64::from(t) * 1.4;
                 let color = white | (((1.0 - t) * 255.0) as u32) << 24;
-                let points: Vec<_> = (0..=32)
-                    .map(|i| {
-                        let (sin, cos) = (f64::from(i) * std::f64::consts::TAU / 32.0).sin_cos();
-                        camera.project([
-                            centre[0] + cos * radius,
-                            centre[1] + 0.05,
-                            centre[2] + sin * radius,
-                        ])
-                    })
-                    .collect();
-                for pair in points.windows(2) {
-                    if let [Some(a), Some(b)] = pair {
-                        line(c, *a, *b, 2.0, color);
+                let point = |i: i32| {
+                    let (sin, cos) = (f64::from(i) * std::f64::consts::TAU / 32.0).sin_cos();
+                    [centre[0] + cos * radius, centre[1] + 0.05, centre[2] + sin * radius]
+                };
+                for i in 0..32 {
+                    if let Some((a, b)) = camera.segment(point(i), point(i + 1)) {
+                        line(c, a, b, 2.0, color);
                     }
                 }
             }
@@ -163,9 +157,7 @@ impl Effects {
                 let t = pair[1].1 / TRAIL_LIFE;
                 let color = white | (((1.0 - t) * 200.0) as u32) << 24;
                 let lift = |v: [f64; 3]| [v[0], v[1] + 0.1, v[2]];
-                if let (Some(a), Some(b)) =
-                    (camera.project(lift(pair[0].0)), camera.project(lift(pair[1].0)))
-                {
+                if let Some((a, b)) = camera.segment(lift(pair[0].0), lift(pair[1].0)) {
                     line(c, a, b, 2.0, color);
                 }
             }
@@ -196,6 +188,24 @@ impl Camera {
             centre: (f64::from(w) / 2.0, f64::from(h) / 2.0),
         }
     }
+    fn depth(&self, p: [f64; 3]) -> f64 {
+        (0..3).map(|i| self.forward[i] * (p[i] - self.eye[i])).sum()
+    }
+    /// Отрезок на экране. Часть за спиной обрезается, а не прячет всю линию.
+    pub fn segment(&self, a: [f64; 3], b: [f64; 3]) -> Option<((f32, f32), (f32, f32))> {
+        const NEAR: f64 = 0.25;
+        let (da, db) = (self.depth(a), self.depth(b));
+        if da < NEAR && db < NEAR {
+            return None;
+        }
+        let cut = |from: [f64; 3], to: [f64; 3], df: f64, dt: f64| {
+            let t = (NEAR - df) / (dt - df);
+            std::array::from_fn(|i| from[i] + (to[i] - from[i]) * t)
+        };
+        let a2 = if da < NEAR { cut(a, b, da, db) } else { a };
+        let b2 = if db < NEAR { cut(b, a, db, da) } else { b };
+        Some((self.project(a2)?, self.project(b2)?))
+    }
     pub fn project(&self, point: [f64; 3]) -> Option<(f32, f32)> {
         let d = [
             point[0] - self.eye[0],
@@ -216,7 +226,7 @@ impl Camera {
 pub fn line(c: &mut Canvas, a: (f32, f32), b: (f32, f32), width: f32, color: u32) {
     let (dx, dy) = (b.0 - a.0, b.1 - a.1);
     let length = dx.hypot(dy);
-    if length < 0.01 || length > 600.0 {
+    if length < 0.01 || length > 4000.0 {
         return;
     }
     let (nx, ny) = (-dy / length * width / 2.0, dx / length * width / 2.0);
@@ -253,17 +263,16 @@ pub fn world_particles(c: &mut Canvas, camera: &Camera, at: [f64; 3], time: f32)
 /// Контур блока, на который смотришь.
 pub fn block_box(c: &mut Canvas, camera: &Camera, block: [i32; 3]) {
     let corner = |i: usize| {
-        camera.project([
+        [
             f64::from(block[0]) + (i & 1) as f64,
             f64::from(block[1]) + (i >> 1 & 1) as f64,
             f64::from(block[2]) + (i >> 2 & 1) as f64,
-        ])
+        ]
     };
-    let corners: Vec<_> = (0..8).map(corner).collect();
     for a in 0..8 {
         for bit in [1, 2, 4] {
             if a & bit == 0
-                && let (Some(p), Some(q)) = (corners[a], corners[a | bit])
+                && let Some((p, q)) = camera.segment(corner(a), corner(a | bit))
             {
                 line(c, p, q, 1.0, 0xFFFF_FFFF);
             }
@@ -328,15 +337,9 @@ pub fn orbit(c: &mut Canvas, camera: &Camera, at: [f64; 3], time: f32) {
 pub fn chunk_border(c: &mut Canvas, camera: &Camera, at: [f64; 3]) {
     let (x0, z0) = ((at[0] / 16.0).floor() * 16.0, (at[2] / 16.0).floor() * 16.0);
     let y = at[1].floor();
-    // Линии режутся на куски, чтобы не пропадали целиком за спиной.
     let mut segment = |a: [f64; 3], b: [f64; 3]| {
-        let mix = |t: f64| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
-        for n in 0..8 {
-            let from = camera.project(mix(f64::from(n) / 8.0));
-            let to = camera.project(mix(f64::from(n + 1) / 8.0));
-            if let (Some(p), Some(q)) = (from, to) {
-                line(c, p, q, 1.0, 0xA0FF_FFFF);
-            }
+        if let Some((p, q)) = camera.segment(a, b) {
+            line(c, p, q, 1.0, 0xA0FF_FFFF);
         }
     };
     for (x, z) in [(x0, z0), (x0 + 16.0, z0), (x0 + 16.0, z0 + 16.0), (x0, z0 + 16.0)] {
