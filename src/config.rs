@@ -1,4 +1,5 @@
 //! Настройки, профили (конфиги) и команды /rv.
+use crate::options::OPTIONS;
 use horizon_mod_sdk::storage;
 
 macro_rules! modules {
@@ -91,6 +92,7 @@ modules! {
         ChatAlert "chatalert" "Chat Alert" "Твой ник в чате",
         Streamer "streamer" "Streamer Mode" "Прячет координаты",
         NightVision "night" "Night Vision" "Нужны читы",
+        TimeChanger "timechange" "Time Changer" "Смена времени",
     }
 }
 
@@ -147,12 +149,15 @@ pub struct Config {
     /// Угол обзора из настроек игры, нужен для эффектов в мире.
     pub fov: f32,
     pub places: [Anchor; 5],
+    /// Значения OPTIONS по порядку.
+    pub opts: [u8; OPTIONS.len()],
 }
 
 impl Default for Config {
     /// Все функции выключены.
     fn default() -> Self {
         Config {
+            opts: std::array::from_fn(|i| OPTIONS[i].default),
             on: 0,
             white: false,
             alpha: 70,
@@ -184,6 +189,18 @@ impl Config {
     pub fn toggle(&mut self, m: Module) {
         self.on ^= 1 << m as u32;
     }
+    fn find(module: Module, key: &str) -> Option<usize> {
+        OPTIONS.iter().position(|o| o.module == module && o.key == key)
+    }
+    /// Номер выбранного значения настройки.
+    pub fn opt(&self, module: Module, key: &str) -> usize {
+        Config::find(module, key).map_or(0, |i| usize::from(self.opts[i]))
+    }
+    pub fn cycle(&mut self, i: usize) {
+        if let Some(o) = OPTIONS.get(i) {
+            self.opts[i] = (self.opts[i] + 1) % o.values.len() as u8;
+        }
+    }
     pub fn disable_all(&mut self) {
         self.on = 0;
     }
@@ -210,6 +227,9 @@ impl Config {
         for (id, place) in MOVABLE.iter().zip(self.places) {
             text += &format!("pos={id} {}\n", place.id());
         }
+        for (o, value) in OPTIONS.iter().zip(self.opts) {
+            text += &format!("opt={}.{} {value}\n", o.module.id(), o.key);
+        }
         for m in Module::ALL.iter().filter(|m| self.is_on(**m)) {
             text += &format!("on={}\n", m.id());
         }
@@ -223,6 +243,17 @@ impl Config {
                 Some(("on", id)) => {
                     if let Some(m) = Module::parse(id) {
                         cfg.on |= 1 << m as u32;
+                    }
+                }
+                Some(("opt", rest)) => {
+                    let found = rest.split_once(' ').and_then(|(name, value)| {
+                        let (id, key) = name.split_once('.')?;
+                        let i = Config::find(Module::parse(id)?, key)?;
+                        let value: u8 = value.parse().ok()?;
+                        (usize::from(value) < OPTIONS[i].values.len()).then_some((i, value))
+                    });
+                    if let Some((i, value)) = found {
+                        cfg.opts[i] = value;
                     }
                 }
                 Some((key, value)) => {

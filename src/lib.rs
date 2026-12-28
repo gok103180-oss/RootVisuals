@@ -4,6 +4,7 @@ mod draw;
 mod effects;
 mod extra;
 mod menu;
+mod options;
 
 use config::{Config, Module};
 use horizon_mod_sdk::{
@@ -37,6 +38,9 @@ pub struct RootVisuals {
     /// Уведомление и сколько секунд ему осталось.
     pub toast: (String, f32),
     night_applied: bool,
+    /// Что уже выставлено командой времени и когда.
+    time_set: Option<(u64, u64)>,
+    time_denied: Option<u64>,
     pub zooming: bool,
     attack_was_down: bool,
     pub effects: effects::Effects,
@@ -67,13 +71,13 @@ impl RootVisuals {
         self.cfg.save();
         render::set_minimap(self.cfg.is_on(Module::Minimap).then(|| Minimap {
             corner: Corner::TopRight,
-            size: 80.0,
+            size: [64.0, 80.0, 112.0][self.cfg.opt(Module::Minimap, "size")],
             blocks_per_pixel: 1.0,
             rotate: true,
-            round: false,
+            round: self.cfg.opt(Module::Minimap, "shape") == 1,
         }));
         render::set_far_terrain(self.cfg.is_on(Module::FarTerrain).then(|| FarTerrain {
-            distance: 128,
+            distance: [64, 128, 256][self.cfg.opt(Module::FarTerrain, "distance")],
             reduced: true,
         }));
         if !self.cfg.is_on(Module::Zoom) {
@@ -99,6 +103,37 @@ impl RootVisuals {
             };
             command::run_quiet(&[line.to_string()]);
             self.night_applied = want;
+        }
+    }
+
+    /// Время мира меняется командой. Если прав нет, больше не повторяем.
+    fn time_changer(&mut self, tick: u64) {
+        if !self.cfg.is_on(Module::TimeChanger) || self.cfg.opt(Module::TimeChanger, "mode") != 0 {
+            self.time_set = None;
+            self.time_denied = None;
+            return;
+        }
+        let want = [0, 6000, 12500, 14000, 18000][self.cfg.opt(Module::TimeChanger, "time")];
+        let Some(clock) = game::get_clock() else { return };
+        if self.time_denied == Some(want) {
+            return;
+        }
+        let drift = (clock.day_time % 24000 + 24000 - want) % 24000;
+        match self.time_set {
+            Some((set, at)) if set == want => {
+                let since = tick.saturating_sub(at);
+                // Через две секунды проверяем, сработала ли команда.
+                if since == 40 && drift > 200 && drift < 23800 {
+                    self.time_denied = Some(want);
+                    self.notify("Time: нужны читы".into());
+                } else if since > 40 && drift > 600 && drift < 23800 {
+                    self.time_set = None;
+                }
+            }
+            _ => {
+                command::run_quiet(&[format!("time set {want}")]);
+                self.time_set = Some((want, tick));
+            }
         }
     }
 
@@ -133,10 +168,10 @@ impl RootVisuals {
         self.update_zoom();
     }
 
-    fn click(&mut self) {
+    fn click(&mut self, secondary: bool) {
         let (w, h) = render::gui_size();
         let before = self.cfg.clone_state();
-        match self.menu.click(&mut self.cfg, w, h) {
+        match self.menu.click(&mut self.cfg, w, h, secondary) {
             menu::Click::Close => self.set_menu(false),
             menu::Click::Message(text) => {
                 if self.cfg.is_on(Module::Notify) {
@@ -207,6 +242,7 @@ impl Mod for RootVisuals {
     fn tick(&mut self, tick: u64) {
         if game::get_player().is_some() {
             self.night_vision();
+            self.time_changer(tick);
         }
         let pos = game::get_player().map(|p| (p.x, p.z));
         if let (Some((x, z)), Some((lx, lz))) = (pos, self.last_pos) {
@@ -227,11 +263,11 @@ impl Mod for RootVisuals {
             if jump {
                 let ground = previous.map_or(at, |(x, z)| [x, self.last_y, z]);
                 if self.cfg.is_on(Module::JumpCircle) {
-                    self.effects.jump(ground);
+                    self.effects.jump(ground, false);
                 }
                 self.extra.jumps += 1;
             } else if landed && self.cfg.is_on(Module::LandCircle) {
-                self.effects.jump(at);
+                self.effects.jump(at, true);
             }
             self.jumped = input::mapping("key.jump").is_some_and(|m| m.down);
             self.last_dy = dy;
@@ -277,14 +313,15 @@ impl Mod for RootVisuals {
             }
             self.menu.age(seconds);
             if attacked || (use_ && !self.use_was_down) {
-                self.click();
+                self.click(!attacked);
             }
         }
         // Зажатый или быстро нажатый прыжок запоминаем до тика.
         self.jumped |= down("key.jump") && !self.menu.open;
         // След пишется каждый кадр по плавной позиции.
         if self.cfg.is_on(Module::Trail) && !self.menu.open {
-            self.effects.step_to(self.feet);
+            let life = [0.5, 1.0, 2.0][self.cfg.opt(Module::Trail, "length")];
+            self.effects.step_to(self.feet, life);
         }
         self.attack_was_down = attack;
         if use_ && !self.use_was_down {
@@ -316,10 +353,11 @@ impl Mod for RootVisuals {
                 self.effects.bubble();
             }
             if self.cfg.is_on(Module::HitMarker) {
-                self.click_flash = 0.15;
+                self.click_flash = [0.08, 0.15, 0.35][self.cfg.opt(Module::HitMarker, "time")];
             }
             if self.cfg.is_on(Module::Shake) {
-                render::shake(0.15, 0.15);
+                let power = [0.08, 0.15, 0.3][self.cfg.opt(Module::Shake, "power")];
+                render::shake(power, 0.15);
             }
         }
 

@@ -69,9 +69,16 @@ impl Extra {
     }
 
     /// Вспышка урона и киношные полосы.
-    pub fn overlay(&self, c: &mut Canvas, enabled: impl Fn(Module) -> bool, w: f32, h: f32) {
+    pub fn overlay(
+        &self,
+        c: &mut Canvas,
+        enabled: impl Fn(Module) -> bool,
+        cinema: usize,
+        w: f32,
+        h: f32,
+    ) {
         if enabled(Module::Cinema) {
-            let bar = (h * 0.09).floor();
+            let bar = (h * [0.05, 0.09, 0.15][cinema]).floor();
             c.fill(0.0, 0.0, w, bar, 0xFF00_0000);
             c.fill(0.0, h - bar, w, bar, 0xFF00_0000);
         }

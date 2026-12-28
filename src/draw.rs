@@ -108,10 +108,11 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         Camera::view(m.menu.view, eye, p.yaw, p.pitch, wall, fov, w, h)
     });
     screen(&mut c, m, w, h);
-    m.extra.overlay(&mut c, |md| cfg.is_on(md), w, h);
-    m.effects.draw(&mut c, |md| cfg.is_on(md), camera.as_ref(), w, h);
+    m.extra.overlay(&mut c, |md| cfg.is_on(md), cfg.opt(Module::Cinema, "height"), w, h);
+    m.effects.draw(&mut c, cfg, camera.as_ref(), w, h);
     if cfg.is_on(Module::SpeedLines) {
-        effects::speed_lines(&mut c, m.speed, m.session, w, h);
+        let count = [14, 28, 48][cfg.opt(Module::SpeedLines, "count")];
+        effects::speed_lines(&mut c, count, m.speed, m.session, w, h);
     }
 
     if let (Some(p), Some(camera)) = (&player, &camera) {
@@ -137,18 +138,20 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
             }
         }
         if cfg.is_on(Module::Orbit) {
-            effects::orbit(&mut c, camera, at, m.session);
+            effects::orbit(&mut c, cfg, camera, at, m.session);
         }
         if cfg.is_on(Module::ChunkBorder) {
-            effects::chunk_border(&mut c, camera, at);
+            let tall = [6.0, 12.0, 32.0][cfg.opt(Module::ChunkBorder, "height")];
+            effects::chunk_border(&mut c, camera, at, tall);
         }
         if cfg.is_on(Module::WorldParticles) {
-            effects::world_particles(&mut c, camera, at, m.session);
+            effects::world_particles(&mut c, cfg, camera, at, m.session);
         }
         if cfg.is_on(Module::BlockOverlay)
             && let Some(hit) = game::raycast(5.0)
         {
-            effects::block_box(&mut c, camera, [hit.block_x, hit.block_y, hit.block_z]);
+            let width = [1.0, 2.0, 3.0][cfg.opt(Module::BlockOverlay, "width")];
+            effects::block_box(&mut c, camera, [hit.block_x, hit.block_y, hit.block_z], width);
         }
         if cfg.is_on(Module::Trajectory)
             && let Some(item) = input::held()
@@ -339,7 +342,7 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
     if m.effects.crit_left > 0.0 {
         c.text(cx - render::text_width("CRIT!") / 2.0, cy - 24.0, "CRIT!", 0xFF_FFFF);
     }
-    if cfg.is_on(Module::FoodWarn) && player.as_ref().is_some_and(|p| p.food <= 6) {
+    if cfg.is_on(Module::FoodWarn) && player.as_ref().is_some_and(|p| p.food <= [4, 6, 10, 14][cfg.opt(Module::FoodWarn, "below")]) {
         let text = "Low food!";
         let width = render::text_width(text) + 10.0;
         c.card(cx - width / 2.0, cy - 48.0, width, 14.0);
@@ -355,7 +358,7 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
 
     // Мало здоровья: рамка по краям.
     if cfg.is_on(Module::LowHealth)
-        && player.as_ref().is_some_and(|p| p.health > 0.0 && p.health <= 6.0)
+        && player.as_ref().is_some_and(|p| p.health > 0.0 && p.health <= [4.0, 6.0, 8.0, 10.0][cfg.opt(Module::LowHealth, "below")])
     {
         for (x, y, rw, rh) in [
             (0.0, 0.0, w, 3.0),
@@ -418,8 +421,16 @@ fn keystrokes(c: &mut Canvas, layout: &mut Layout, cfg: &Config) {
 /// Эффекты на весь экран, под остальным HUD.
 fn screen(c: &mut Canvas, m: &RootVisuals, w: f32, h: f32) {
     let on = |md| m.cfg.is_on(md);
+    // Подкраска вместо смены времени: ничего в мире не меняет.
+    if on(Module::TimeChanger) && m.cfg.opt(Module::TimeChanger, "mode") == 1 {
+        let tint = [0x20FF_D9A0, 0x0000_0000, 0x40FF_7A20, 0x6010_1850, 0x9005_0A30]
+            [m.cfg.opt(Module::TimeChanger, "time")];
+        c.fill(0.0, 0.0, w, h, tint);
+    }
+    let power = |md| [0.6, 1.0, 1.7][m.cfg.opt(md, "power")];
     if on(Module::Dim) {
-        c.fill(0.0, 0.0, w, h, 0x3000_0000);
+        let alpha = (48.0 * power(Module::Dim)) as u32;
+        c.fill(0.0, 0.0, w, h, alpha << 24);
     }
     let edges = |c: &mut Canvas, from: f32, size: f32, color: u32| {
         c.fill(from, from, w - from * 2.0, size, color);
@@ -429,13 +440,13 @@ fn screen(c: &mut Canvas, m: &RootVisuals, w: f32, h: f32) {
     };
     if on(Module::Vignette) {
         for i in 0..6u32 {
-            edges(c, i as f32 * 5.0, 5.0, (0x60 - i * 0x10) << 24);
+            edges(c, i as f32 * 5.0, 5.0, (((0x60 - i * 0x10) as f32 * power(Module::Vignette)) as u32) << 24);
         }
     }
     if on(Module::Glow) {
-        let pulse = 0.5 + 0.5 * (m.session * 2.5).sin();
+        let pulse = 0.5 + 0.5 * (m.session * [1.2, 2.5, 5.0][m.cfg.opt(Module::Glow, "speed")]).sin();
         for i in 0..4u32 {
-            let alpha = ((0x50 - i * 0x14) as f32 * pulse) as u32;
+            let alpha = ((0x50 - i * 0x14) as f32 * pulse * power(Module::Glow)) as u32;
             edges(c, i as f32 * 2.0, 2.0, alpha << 24 | 0x00FF_FFFF);
         }
     }

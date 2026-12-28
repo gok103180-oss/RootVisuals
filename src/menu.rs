@@ -2,6 +2,7 @@
 use crate::{
     config::{Anchor, CROSSES, Config, MOVABLE, Module},
     draw::Canvas,
+    options::OPTIONS,
 };
 use horizon_mod_sdk::render::{self, Point, QuadShape, Shape};
 
@@ -28,6 +29,8 @@ const FOV: u32 = 306;
 const VIEW: u32 = 307;
 const VIEWS: [&str; 3] = ["1st person", "F5 back", "F5 front"];
 const PLACE: u32 = 310;
+const ENABLE: u32 = 399;
+const OPTION: u32 = 400;
 
 #[derive(Default, Clone, Copy, PartialEq)]
 enum Page {
@@ -35,6 +38,7 @@ enum Page {
     Modules,
     Configs,
     Settings,
+    Module(Module),
 }
 
 #[derive(Clone, Copy)]
@@ -43,6 +47,8 @@ enum Target {
     Option(u32),
     Page(Page),
     AllOff,
+    /// Режим «настроить»: клик по функции открывает её настройки.
+    Setup,
     Close,
 }
 
@@ -66,6 +72,7 @@ pub struct Menu {
     page: Page,
     cursor: (f32, f32),
     last: Option<(f32, f32)>,
+    setup: bool,
     /// Положение камеры (F5): игра его модам не сообщает, считаем нажатия.
     pub view: usize,
     /// Анимация появления, 0..1.
@@ -85,6 +92,12 @@ fn option_label(cfg: &Config, id: u32) -> String {
         GAPS => format!("Crosshair gap: {}", cfg.gap),
         ZOOM => format!("Zoom: x{}", cfg.zoom),
         FOV => format!("Game FOV: {}", cfg.fov),
+        ENABLE => String::new(),
+        _ if id >= OPTION => {
+            let i = (id - OPTION) as usize;
+            let o = &OPTIONS[i];
+            format!("{}: {}", o.label, o.values[usize::from(cfg.opts[i])])
+        }
         _ if id >= PLACE => {
             let i = (id - PLACE) as usize;
             format!("{} position: {}", MOVABLE[i], cfg.places[i].id())
@@ -110,6 +123,7 @@ fn choose(cfg: &mut Config, id: u32) -> Option<String> {
         GAPS => cfg.gap = next(cfg.gap, &[0.0, 2.0, 3.0, 5.0, 8.0]),
         ZOOM => cfg.zoom = next(cfg.zoom, &[2.0, 3.0, 4.0, 6.0, 8.0]),
         FOV => cfg.fov = next(cfg.fov, &[50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 110.0]),
+        _ if id >= OPTION => cfg.cycle((id - OPTION) as usize),
         _ if id >= PLACE => {
             let place = cfg.places.get_mut((id - PLACE) as usize)?;
             *place = Anchor::ALL[(*place as usize + 1) % Anchor::ALL.len()];
@@ -122,6 +136,22 @@ fn choose(cfg: &mut Config, id: u32) -> Option<String> {
         _ => return cfg.save_profile(&format!("slot{}", id - SAVE)).ok(),
     }
     None
+}
+
+/// Что настраивается у функции.
+fn settings_of(m: Module) -> Vec<u32> {
+    let mut ids: Vec<u32> = match m {
+        Module::Crosshair => vec![CROSS, SIZE, GAPS],
+        Module::Zoom => vec![ZOOM],
+        Module::Watermark => vec![PLACE],
+        Module::Status => vec![PLACE + 1],
+        Module::Item => vec![PLACE + 2],
+        Module::Block => vec![PLACE + 3],
+        Module::Keystrokes => vec![PLACE + 4],
+        _ => Vec::new(),
+    };
+    ids.extend((0..OPTIONS.len()).filter(|i| OPTIONS[*i].module == m).map(|i| OPTION + i as u32));
+    ids
 }
 
 /// Прямоугольник со скруглёнными углами.
@@ -144,6 +174,7 @@ impl Menu {
     pub fn show(&mut self, w: f32, h: f32) {
         self.open = true;
         self.page = Page::Modules;
+        self.setup = false;
         self.cursor = (w / 2.0, h / 2.0);
         self.last = None;
         self.anim = 0.0;
@@ -190,14 +221,13 @@ impl Menu {
                     }
                 }
             }
-            Page::Configs | Page::Settings => {
+            Page::Configs | Page::Settings | Page::Module(_) => {
                 let ids: Vec<u32> = if self.page == Page::Configs {
                     (1..=SLOTS).flat_map(|n| [SAVE + n, LOAD + n]).collect()
+                } else if let Page::Module(m) = self.page {
+                    std::iter::once(ENABLE).chain(settings_of(m)).collect()
                 } else {
-                    [THEME, ALPHA, CROSS, SIZE, GAPS, ZOOM, FOV, VIEW]
-                        .into_iter()
-                        .chain((0..MOVABLE.len() as u32).map(|i| PLACE + i))
-                        .collect()
+                    vec![THEME, ALPHA, FOV, VIEW]
                 };
                 let half = (width / 2.0).floor();
                 for (n, id) in ids.into_iter().enumerate() {
@@ -212,6 +242,7 @@ impl Menu {
             Target::Page(Page::Modules),
             Target::Page(Page::Configs),
             Target::Page(Page::Settings),
+            Target::Setup,
             Target::AllOff,
             Target::Close,
         ];
@@ -229,13 +260,30 @@ impl Menu {
             .find(|a| cx >= a.x && cx < a.x + a.w && cy >= a.y && cy < a.y + a.h)
     }
 
-    pub fn click(&mut self, cfg: &mut Config, w: f32, h: f32) -> Click {
+    /// `secondary` — кнопка использования (ПКМ): открывает настройки функции.
+    pub fn click(&mut self, cfg: &mut Config, w: f32, h: f32, secondary: bool) -> Click {
         let areas = self.areas(w, h);
         match self.hovered(&areas).map(|a| a.target) {
+            Some(Target::Module(m)) if (secondary || self.setup) && !settings_of(m).is_empty() => {
+                self.page = Page::Module(m);
+                self.setup = false;
+                Click::None
+            }
             Some(Target::Module(m)) => {
                 cfg.toggle(m);
                 let state = if cfg.is_on(m) { "ON" } else { "OFF" };
                 Click::Message(format!("{} {state}", m.title()))
+            }
+            Some(Target::Option(ENABLE)) => {
+                if let Page::Module(m) = self.page {
+                    cfg.toggle(m);
+                }
+                Click::None
+            }
+            Some(Target::Setup) => {
+                self.setup = !self.setup;
+                self.page = Page::Modules;
+                Click::None
             }
             Some(Target::Option(VIEW)) => {
                 self.view = (self.view + 1) % VIEWS.len();
@@ -280,9 +328,13 @@ impl Menu {
                     c.fill(cx + 8.0, y + slide + HEADER - 2.0, column - 16.0, 1.0, solid);
                 }
             }
-            Page::Configs | Page::Settings => {
+            Page::Configs | Page::Settings | Page::Module(_) => {
                 rounded(c, x, y + slide, width, height - BAR - GAP, panel);
-                let title = if self.page == Page::Configs { "CONFIGS" } else { "SETTINGS" };
+                let title = match self.page {
+                    Page::Configs => "CONFIGS",
+                    Page::Module(m) => m.title(),
+                    _ => "SETTINGS",
+                };
                 c.text(x + (width - render::text_width(title)) / 2.0, y + slide + 5.0, title, ink);
             }
         }
@@ -301,6 +353,11 @@ impl Menu {
                         c.fill(a.x + 2.0, ay, a.w - 4.0, a.h - 1.0, soft);
                     }
                     c.text(a.x + 7.0, ay + 3.0, m.title(), ink);
+                    // Точка: у функции есть настройки.
+                    if !settings_of(m).is_empty() {
+                        let size = if self.setup { 4.0 } else { 2.0 };
+                        c.fill(a.x + 3.0, ay + 6.0, size, size, solid);
+                    }
                     // Переключатель, если название оставляет место.
                     if render::text_width(m.title()) + 28.0 < a.w {
                         let (sx, sy) = (a.x + a.w - 18.0, ay + 4.0);
@@ -311,7 +368,10 @@ impl Menu {
                 }
                 Target::Option(id) => {
                     rounded(c, a.x, ay, a.w, a.h, if over { ink | 0x5000_0000 } else { soft });
-                    let label = if id == VIEW {
+                    let label = if id == ENABLE {
+                        let on = matches!(self.page, Page::Module(m) if cfg.is_on(m));
+                        format!("Enabled: {}", if on { "ON" } else { "OFF" })
+                    } else if id == VIEW {
                         format!("Camera: {}", VIEWS[self.view])
                     } else {
                         option_label(cfg, id)
@@ -324,10 +384,11 @@ impl Menu {
                             let name = match p {
                                 Page::Modules => "Modules",
                                 Page::Configs => "Configs",
-                                Page::Settings => "Settings",
+                                _ => "Settings",
                             };
                             (name, p == self.page)
                         }
+                        Target::Setup => ("Setup", self.setup),
                         Target::AllOff => ("Disable all", false),
                         _ => ("Close", false),
                     };
