@@ -5,7 +5,6 @@ use horizon_mod_sdk::render;
 #[derive(Default)]
 pub struct Extra {
     pub death: Option<[f64; 3]>,
-    pub waypoint: Option<[f64; 3]>,
     pub deaths: u32,
     pub jumps: u32,
     pub distance: f64,

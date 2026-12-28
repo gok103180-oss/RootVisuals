@@ -1,54 +1,78 @@
-//! Меню колонками, рисуется на HUD. Курсор ведётся взглядом, клик — атака.
+//! ClickGUI в стиле визуал-клиентов: окна категорий, настройки под функцией,
+//! ползунки, перетаскивание. Курсор ведётся взглядом, атака — ЛКМ,
+//! использование — ПКМ.
 use crate::{
-    config::{Anchor, CROSSES, Config, MOVABLE, Module},
+    config::{BINDS, Config, ELEMENTS, MAX_PROFILES, Module, PRESETS},
     draw::Canvas,
-    options::OPTIONS,
+    options::{self, OPTIONS, THEMES},
 };
-use horizon_mod_sdk::render::{self, Point, QuadShape, Shape};
+use horizon_mod_sdk::{
+    render::{self, Point, QuadShape, Shape},
+    storage,
+};
 
-pub const SLOTS: u32 = 3;
 /// Насколько поворачивается камера, пока открыто меню (минимум игры).
 pub const TURN: f32 = 0.05;
 /// Пикселей курсора на градус взгляда без замедления.
 const SPEED: f32 = 4.0;
-
-const HEADER: f32 = 18.0;
-const ROW: f32 = 15.0;
+const HEADER: f32 = 16.0;
+const ROW: f32 = 13.0;
 const GAP: f32 = 4.0;
-const BAR: f32 = 18.0;
+const BAR: f32 = 16.0;
+const PANELS: usize = Module::GROUPS.len();
+const LAYOUT: &str = "gui";
 
-const SAVE: u32 = 200;
-const LOAD: u32 = 210;
-const THEME: u32 = 300;
-const ALPHA: u32 = 301;
-const CROSS: u32 = 302;
-const SIZE: u32 = 303;
-const GAPS: u32 = 304;
-const ZOOM: u32 = 305;
-const FOV: u32 = 306;
-const VIEW: u32 = 307;
-const VIEWS: [&str; 3] = ["1st person", "F5 back", "F5 front"];
-const PLACE: u32 = 310;
-const ENABLE: u32 = 399;
-const OPTION: u32 = 400;
+/// Размеры блоков в редакторе HUD и место по умолчанию (доли экрана).
+const BOXES: [(&str, f32, f32, f32, f32); ELEMENTS.len()] = [
+    ("Info", 90.0, 39.0, 0.0, 0.0),
+    ("Status", 110.0, 32.0, 0.0, 1.0),
+    ("Item", 90.0, 20.0, 1.0, 1.0),
+    ("Block", 90.0, 16.0, 0.5, 0.62),
+    ("Keystrokes", 64.0, 58.0, 0.0, 0.7),
+    ("Module List", 80.0, 70.0, 1.0, 0.0),
+    ("Speed Graph", 90.0, 34.0, 1.0, 0.45),
+    ("FPS Graph", 90.0, 34.0, 1.0, 0.65),
+    ("WP List", 90.0, 50.0, 0.0, 0.45),
+];
 
 #[derive(Default, Clone, Copy, PartialEq)]
 enum Page {
     #[default]
-    Modules,
+    Gui,
+    Themes,
     Configs,
-    Settings,
-    Module(Module),
+    Hud,
 }
 
-#[derive(Clone, Copy)]
+const PAGES: [(Page, &str); 4] = [
+    (Page::Gui, "Modules"),
+    (Page::Themes, "Themes"),
+    (Page::Configs, "Configs"),
+    (Page::Hud, "HUD Editor"),
+];
+
+#[derive(Clone, Copy, PartialEq)]
 enum Target {
+    Header(usize),
     Module(Module),
-    Option(u32),
+    /// Переключатель или выбор из списка.
+    Cycle(usize),
+    Slider(usize),
+    /// Цвет: номер настройки.
+    Swatches(usize),
+    Bind(Module),
+    Scroll(usize, i32),
     Page(Page),
+    Theme(usize),
+    Load(usize),
+    Save(usize),
+    Delete(usize),
+    New,
+    Preset(usize),
+    Element(usize),
+    ResetHud,
+    ResetPanels,
     AllOff,
-    /// Режим «настроить»: клик по функции открывает её настройки.
-    Setup,
     Close,
 }
 
@@ -66,103 +90,68 @@ struct Area {
     target: Target,
 }
 
+#[derive(Default, Clone, Copy)]
+struct Panel {
+    /// None — на месте по умолчанию.
+    at: Option<(f32, f32)>,
+    closed: bool,
+    scroll: usize,
+}
+
 #[derive(Default)]
 pub struct Menu {
     pub open: bool,
     page: Page,
     cursor: (f32, f32),
     last: Option<(f32, f32)>,
-    setup: bool,
+    /// Функции с раскрытыми настройками.
+    expanded: Vec<Module>,
+    panels: [Panel; PANELS],
+    /// Что тащим, пока зажата атака, и смещение от курсора.
+    drag: Option<(Target, f32, f32)>,
+    profiles: Vec<String>,
+    /// Конфиг, ждущий повторного нажатия «удалить».
+    confirm: Option<usize>,
     /// Положение камеры (F5): игра его модам не сообщает, считаем нажатия.
     pub view: usize,
     /// Анимация появления, 0..1.
     anim: f32,
 }
 
-fn next(value: f32, steps: &[f32]) -> f32 {
-    steps.iter().copied().find(|s| *s > value).unwrap_or(steps[0])
+fn inside(a: &Area, (x, y): (f32, f32)) -> bool {
+    x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h
 }
 
-fn option_label(cfg: &Config, id: u32) -> String {
-    match id {
-        THEME => format!("Theme: {}", if cfg.white { "White" } else { "Black" }),
-        ALPHA => format!("Panel alpha: {}%", cfg.alpha),
-        CROSS => format!("Crosshair: {}", cfg.cross),
-        SIZE => format!("Crosshair size: {}", cfg.size),
-        GAPS => format!("Crosshair gap: {}", cfg.gap),
-        ZOOM => format!("Zoom: x{}", cfg.zoom),
-        FOV => format!("Game FOV: {}", cfg.fov),
-        ENABLE => String::new(),
-        _ if id >= OPTION => {
-            let i = (id - OPTION) as usize;
-            let o = &OPTIONS[i];
-            format!("{}: {}", o.label, o.values[usize::from(cfg.opts[i])])
-        }
-        _ if id >= PLACE => {
-            let i = (id - PLACE) as usize;
-            format!("{} position: {}", MOVABLE[i], cfg.places[i].id())
-        }
-        _ if id > LOAD => {
-            let n = id - LOAD;
-            let empty = if Config::exists(&format!("slot{n}")) { "" } else { " (empty)" };
-            format!("Load slot {n}{empty}")
-        }
-        _ => format!("Save to slot {}", id - SAVE),
+/// Настройки функции.
+fn settings_of(m: Module) -> impl Iterator<Item = usize> {
+    (0..OPTIONS.len()).filter(move |i| OPTIONS[*i].module == Some(m))
+}
+
+fn kind(i: usize) -> Target {
+    let o = &OPTIONS[i];
+    if o.values == options::COLORS {
+        Target::Swatches(i)
+    } else if o.values.len() == 2 || matches!(o.key, "style" | "time" | "mode" | "view") {
+        Target::Cycle(i)
+    } else {
+        Target::Slider(i)
     }
 }
 
-fn choose(cfg: &mut Config, id: u32) -> Option<String> {
-    match id {
-        THEME => cfg.white = !cfg.white,
-        ALPHA => cfg.alpha = next(cfg.alpha as f32, &[0.0, 30.0, 50.0, 70.0, 85.0, 100.0]) as u32,
-        CROSS => {
-            let at = CROSSES.iter().position(|c| *c == cfg.cross).unwrap_or(0);
-            cfg.cross = CROSSES[(at + 1) % CROSSES.len()].into();
-        }
-        SIZE => cfg.size = next(cfg.size, &[2.0, 3.0, 4.0, 6.0, 8.0, 10.0]),
-        GAPS => cfg.gap = next(cfg.gap, &[0.0, 2.0, 3.0, 5.0, 8.0]),
-        ZOOM => cfg.zoom = next(cfg.zoom, &[2.0, 3.0, 4.0, 6.0, 8.0]),
-        FOV => cfg.fov = next(cfg.fov, &[50.0, 60.0, 70.0, 80.0, 90.0, 100.0, 110.0]),
-        _ if id >= OPTION => cfg.cycle((id - OPTION) as usize),
-        _ if id >= PLACE => {
-            let place = cfg.places.get_mut((id - PLACE) as usize)?;
-            *place = Anchor::ALL[(*place as usize + 1) % Anchor::ALL.len()];
-        }
-        _ if id > LOAD => {
-            return cfg
-                .load_profile(&format!("slot{}", id - LOAD))
-                .map_or_else(Some, Some);
-        }
-        _ => return cfg.save_profile(&format!("slot{}", id - SAVE)).ok(),
+fn height_of(target: Target) -> f32 {
+    match target {
+        Target::Slider(_) => 17.0,
+        Target::Swatches(_) => 21.0,
+        _ => ROW,
     }
-    None
-}
-
-/// Что настраивается у функции.
-fn settings_of(m: Module) -> Vec<u32> {
-    let mut ids: Vec<u32> = match m {
-        Module::Crosshair => vec![CROSS, SIZE, GAPS],
-        Module::Zoom => vec![ZOOM],
-        Module::Watermark => vec![PLACE],
-        Module::Status => vec![PLACE + 1],
-        Module::Item => vec![PLACE + 2],
-        Module::Block => vec![PLACE + 3],
-        Module::Keystrokes => vec![PLACE + 4],
-        _ => Vec::new(),
-    };
-    ids.extend((0..OPTIONS.len()).filter(|i| OPTIONS[*i].module == m).map(|i| OPTION + i as u32));
-    ids
 }
 
 /// Прямоугольник со скруглёнными углами.
-fn rounded(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, color: u32) {
-    let r = 3.0;
+pub fn rounded(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, color: u32) {
+    let r = 3.0_f32.min(h / 2.0);
     c.fill(x, y + r, w, h - r * 2.0, color);
     let p = |x, y| Point { x, y };
-    for (top, bottom, a, b) in [
-        (y, y + r, r, 0.0),
-        (y + h - r, y + h, 0.0, r),
-    ] {
+    for (top, bottom, a, b) in [(y, y + r, r, 0.0), (y + h - r, y + h, 0.0, r)] {
         c.out.push(Shape::Quad(QuadShape {
             corners: (p(x + a, top), p(x + w - a, top), p(x + w - b, bottom), p(x + b, bottom)),
             color,
@@ -170,14 +159,53 @@ fn rounded(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, color: u32) {
     }
 }
 
+/// Обрезает текст по ширине.
+fn fit(text: &str, width: f32) -> String {
+    let mut text = text.to_string();
+    while render::text_width(&text) > width && text.pop().is_some() {}
+    text
+}
+
+fn column(w: f32) -> f32 {
+    ((w - 8.0 - GAP * (PANELS - 1) as f32) / PANELS as f32).floor().clamp(58.0, 98.0)
+}
+
 impl Menu {
     pub fn show(&mut self, w: f32, h: f32) {
         self.open = true;
-        self.page = Page::Modules;
-        self.setup = false;
         self.cursor = (w / 2.0, h / 2.0);
         self.last = None;
+        self.drag = None;
+        self.confirm = None;
         self.anim = 0.0;
+        self.profiles = Config::profiles();
+        self.load_layout();
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.drag = None;
+        let text: String = self
+            .panels
+            .iter()
+            .map(|p| {
+                let (x, y) = p.at.unwrap_or((-1.0, -1.0));
+                format!("{x} {y} {}\n", u8::from(p.closed))
+            })
+            .collect();
+        let _ = storage::set(LAYOUT, text.as_bytes());
+    }
+
+    fn load_layout(&mut self) {
+        let Some(text) = storage::get(LAYOUT).and_then(|b| String::from_utf8(b).ok()) else {
+            return;
+        };
+        for (panel, line) in self.panels.iter_mut().zip(text.lines()) {
+            let mut p = line.split(' ').map(|v| v.parse::<f32>().unwrap_or(-1.0));
+            let (x, y) = (p.next().unwrap_or(-1.0), p.next().unwrap_or(-1.0));
+            panel.at = (x >= 0.0 && y >= 0.0).then_some((x, y));
+            panel.closed = p.next() == Some(1.0);
+        }
     }
 
     pub fn age(&mut self, seconds: f32) {
@@ -194,211 +222,462 @@ impl Menu {
         self.last = Some((yaw, pitch));
     }
 
-    /// Ширина колонки, левый край и верх окна.
-    fn frame(&self, w: f32, h: f32) -> (f32, f32, f32, f32, f32) {
-        let columns = Module::GROUPS.len() as f32;
-        let column = ((w - 8.0 - GAP * (columns - 1.0)) / columns).floor().min(108.0);
-        let width = column * columns + GAP * (columns - 1.0);
-        let rows = Module::GROUPS.iter().map(|g| g.1.len()).max().unwrap_or(0) as f32;
-        let height = HEADER + rows * ROW + 4.0 + GAP + BAR;
-        let x = ((w - width) / 2.0).floor();
-        let y = ((h - height) / 2.0).floor().max(2.0);
-        (column, x, y, width, height)
+    fn panel_at(&self, i: usize, w: f32, h: f32) -> (f32, f32) {
+        let col = column(w);
+        let total = col * PANELS as f32 + GAP * (PANELS - 1) as f32;
+        let default = (((w - total) / 2.0).floor() + i as f32 * (col + GAP), 8.0);
+        let (x, y) = self.panels[i].at.unwrap_or(default);
+        (x.clamp(0.0, (w - col).max(0.0)), y.clamp(0.0, (h - BAR - HEADER - 8.0).max(0.0)))
     }
 
-    /// Всё нажимаемое на текущей странице.
-    fn areas(&self, w: f32, h: f32) -> Vec<Area> {
-        let (column, x, y, width, height) = self.frame(w, h);
+    /// Строки окна: что в нём и какой высоты.
+    fn rows(&self, i: usize) -> Vec<(Target, f32)> {
+        let mut rows = Vec::new();
+        for m in Module::GROUPS[i].1 {
+            rows.push((Target::Module(*m), ROW));
+            if self.expanded.contains(m) {
+                for o in settings_of(*m) {
+                    let target = kind(o);
+                    rows.push((target, height_of(target)));
+                }
+                rows.push((Target::Bind(*m), ROW));
+            }
+        }
+        rows
+    }
+
+    /// Всё нажимаемое на странице и фоны окон.
+    fn layout(&self, w: f32, h: f32) -> (Vec<Area>, Vec<(f32, f32, f32, f32)>) {
         let mut out = Vec::new();
+        let mut back = Vec::new();
         let mut add = |x, y, w, h, target| out.push(Area { x, y, w, h, target });
         match self.page {
-            Page::Modules => {
-                for (i, (_, mods)) in Module::GROUPS.iter().enumerate() {
-                    let cx = x + i as f32 * (column + GAP);
-                    for (row, m) in mods.iter().enumerate() {
-                        let ry = y + HEADER + row as f32 * ROW;
-                        add(cx, ry, column, ROW, Target::Module(*m));
+            Page::Gui => {
+                let col = column(w);
+                for i in 0..PANELS {
+                    let (x, y) = self.panel_at(i, w, h);
+                    add(x, y, col, HEADER, Target::Header(i));
+                    let panel = self.panels[i];
+                    if panel.closed {
+                        back.push((x, y, col, HEADER));
+                        continue;
+                    }
+                    let rows = self.rows(i);
+                    let room = h - BAR - 6.0 - y - HEADER;
+                    let total: f32 = rows.iter().map(|r| r.1).sum();
+                    let scrolls = total > room;
+                    let room = if scrolls { room - 11.0 } else { room };
+                    let skip = panel.scroll.min(rows.len().saturating_sub(1));
+                    let mut ry = y + HEADER;
+                    for (target, height) in rows.into_iter().skip(skip) {
+                        if ry + height > y + HEADER + room {
+                            break;
+                        }
+                        add(x, ry, col, height, target);
+                        ry += height;
+                    }
+                    if scrolls {
+                        add(x, ry, col / 2.0, 11.0, Target::Scroll(i, -3));
+                        add(x + col / 2.0, ry, col / 2.0, 11.0, Target::Scroll(i, 3));
+                        ry += 11.0;
+                    }
+                    back.push((x, y, col, ry - y + 3.0));
+                }
+            }
+            Page::Themes => {
+                let width = 380.0_f32.min(w - 8.0);
+                let (x, y) = (((w - width) / 2.0).floor(), 10.0);
+                let card = ((width - 8.0) / 5.0).floor();
+                for i in 0..THEMES.len() {
+                    let (cx, cy) = (x + 4.0 + (i % 5) as f32 * card, y + HEADER + (i / 5) as f32 * 30.0);
+                    add(cx, cy, card - 4.0, 26.0, Target::Theme(i));
+                }
+                let mut ry = y + HEADER + 94.0;
+                let half = (width / 2.0).floor();
+                for (n, key) in ["alpha", "fov", "view"].into_iter().enumerate() {
+                    if let Some(i) = Config::find(None, key) {
+                        let target = kind(i);
+                        add(x + (n % 2) as f32 * half + 4.0, ry, half - 8.0, height_of(target), target);
+                        if n % 2 == 1 {
+                            ry += 20.0;
+                        }
                     }
                 }
+                add(x + half + 4.0, ry, half - 8.0, ROW + 2.0, Target::ResetPanels);
+                back.push((x, y, width, ry - y + 22.0));
             }
-            Page::Configs | Page::Settings | Page::Module(_) => {
-                let ids: Vec<u32> = if self.page == Page::Configs {
-                    (1..=SLOTS).flat_map(|n| [SAVE + n, LOAD + n]).collect()
-                } else if let Page::Module(m) = self.page {
-                    std::iter::once(ENABLE).chain(settings_of(m)).collect()
-                } else {
-                    vec![THEME, ALPHA, FOV, VIEW]
-                };
-                let half = (width / 2.0).floor();
-                for (n, id) in ids.into_iter().enumerate() {
-                    let ox = x + (n % 2) as f32 * half;
-                    let oy = y + HEADER + (n / 2) as f32 * (ROW + 4.0) + 4.0;
-                    add(ox + 4.0, oy, half - 8.0, ROW, Target::Option(id));
+            Page::Configs => {
+                let width = 300.0_f32.min(w - 8.0);
+                let (x, mut y) = (((w - width) / 2.0).floor(), 8.0);
+                let top = y;
+                y += HEADER;
+                let quarter = ((width - 8.0) / 4.0).floor();
+                for i in 0..PRESETS.len() {
+                    add(x + 4.0 + i as f32 * quarter, y, quarter - 3.0, ROW + 1.0, Target::Preset(i));
                 }
+                y += ROW + 6.0;
+                for i in 0..self.profiles.len() {
+                    let bx = x + width - 4.0;
+                    add(bx - 132.0, y, 42.0, ROW, Target::Load(i));
+                    add(bx - 88.0, y, 42.0, ROW, Target::Save(i));
+                    add(bx - 44.0, y, 44.0, ROW, Target::Delete(i));
+                    y += ROW + 3.0;
+                }
+                if self.profiles.len() < MAX_PROFILES {
+                    add(x + 4.0, y, width - 8.0, ROW + 1.0, Target::New);
+                    y += ROW + 4.0;
+                }
+                back.push((x, top, width, y - top + 3.0));
+            }
+            Page::Hud => {
+                add(w / 2.0 - 45.0, h - BAR - 22.0, 90.0, ROW + 1.0, Target::ResetHud);
             }
         }
-        let by = y + height - BAR;
-        let buttons = [
-            Target::Page(Page::Modules),
-            Target::Page(Page::Configs),
-            Target::Page(Page::Settings),
-            Target::Setup,
-            Target::AllOff,
-            Target::Close,
-        ];
-        let step = (width / buttons.len() as f32).floor();
-        for (i, target) in buttons.into_iter().enumerate() {
-            add(x + i as f32 * step, by, step - GAP, BAR, target);
-        }
-        out
-    }
-
-    fn hovered<'a>(&self, areas: &'a [Area]) -> Option<&'a Area> {
-        let (cx, cy) = self.cursor;
-        areas
+        let width = 330.0_f32.min(w - 8.0);
+        let x = ((w - width) / 2.0).floor();
+        let buttons = PAGES
             .iter()
-            .find(|a| cx >= a.x && cx < a.x + a.w && cy >= a.y && cy < a.y + a.h)
+            .map(|p| Target::Page(p.0))
+            .chain([Target::AllOff, Target::Close]);
+        let step = (width / 6.0).floor();
+        for (i, target) in buttons.enumerate() {
+            add(x + i as f32 * step, h - BAR - 2.0, step - 3.0, BAR, target);
+        }
+        (out, back)
     }
 
-    /// `secondary` — кнопка использования (ПКМ): открывает настройки функции.
-    pub fn click(&mut self, cfg: &mut Config, w: f32, h: f32, secondary: bool) -> Click {
-        let areas = self.areas(w, h);
-        match self.hovered(&areas).map(|a| a.target) {
-            Some(Target::Module(m)) if (secondary || self.setup) && !settings_of(m).is_empty() => {
-                self.page = Page::Module(m);
-                self.setup = false;
-                Click::None
-            }
-            Some(Target::Module(m)) => {
-                cfg.toggle(m);
-                let state = if cfg.is_on(m) { "ON" } else { "OFF" };
-                Click::Message(format!("{} {state}", m.title()))
-            }
-            Some(Target::Option(ENABLE)) => {
-                if let Page::Module(m) = self.page {
-                    cfg.toggle(m);
-                }
-                Click::None
-            }
-            Some(Target::Setup) => {
-                self.setup = !self.setup;
-                self.page = Page::Modules;
-                Click::None
-            }
-            Some(Target::Option(VIEW)) => {
-                self.view = (self.view + 1) % VIEWS.len();
-                Click::None
-            }
-            Some(Target::Option(id)) => choose(cfg, id).map_or(Click::None, Click::Message),
-            Some(Target::Page(page)) => {
-                self.page = page;
-                Click::None
-            }
-            Some(Target::AllOff) => {
-                cfg.disable_all();
-                Click::None
-            }
-            Some(Target::Close) => Click::Close,
-            None => Click::None,
+    fn element_area(&self, cfg: &Config, i: usize, w: f32, h: f32) -> Area {
+        let (_, bw, bh, dx, dy) = BOXES[i];
+        let (fx, fy) = cfg.hud[i].unwrap_or((dx, dy));
+        Area {
+            x: fx * (w - bw),
+            y: fy * (h - bh),
+            w: bw,
+            h: bh,
+            target: Target::Element(i),
         }
+    }
+
+    fn areas(&self, cfg: &Config, w: f32, h: f32) -> (Vec<Area>, Vec<(f32, f32, f32, f32)>) {
+        let (mut areas, back) = self.layout(w, h);
+        if self.page == Page::Hud {
+            // Кнопки важнее блоков, поэтому блоки идут после.
+            areas.extend((0..ELEMENTS.len()).map(|i| self.element_area(cfg, i, w, h)));
+        }
+        (areas, back)
+    }
+
+    fn scroll(&mut self, panel: usize, by: i32) {
+        let last = self.rows(panel).len().saturating_sub(4);
+        let p = &mut self.panels[panel];
+        p.scroll = p.scroll.saturating_add_signed(by as isize).min(last);
+    }
+
+    /// Колесо: прокрутка окна под курсором.
+    pub fn wheel(&mut self, amount: f32, w: f32, h: f32) {
+        if self.page != Page::Gui {
+            return;
+        }
+        let (_, back) = self.layout(w, h);
+        let (cx, cy) = self.cursor;
+        for (i, (x, y, bw, bh)) in back.into_iter().enumerate().take(PANELS) {
+            if cx >= x && cx < x + bw && cy >= y && cy < y + bh {
+                self.scroll(i, if amount > 0.0 { -1 } else { 1 });
+            }
+        }
+    }
+
+    /// Пока атака зажата: тащим окно, ползунок или HUD-блок.
+    /// Возвращает true, когда перетаскивание закончилось.
+    pub fn drag(&mut self, cfg: &mut Config, down: bool, w: f32, h: f32) -> bool {
+        if !down {
+            return self.drag.take().is_some();
+        }
+        let Some((target, dx, dy)) = self.drag else { return false };
+        let (cx, cy) = self.cursor;
+        match target {
+            Target::Header(i) => self.panels[i].at = Some((cx - dx, cy - dy)),
+            Target::Slider(i) => {
+                // dx — левый край дорожки, dy — её ширина.
+                let part = ((cx - dx) / dy.max(1.0)).clamp(0.0, 1.0);
+                cfg.set(i, (part * (OPTIONS[i].values.len() - 1) as f32).round() as usize);
+            }
+            Target::Element(i) => {
+                let (_, bw, bh, ..) = BOXES[i];
+                cfg.hud[i] = Some((
+                    ((cx - dx) / (w - bw)).clamp(0.0, 1.0),
+                    ((cy - dy) / (h - bh)).clamp(0.0, 1.0),
+                ));
+            }
+            _ => {}
+        }
+        false
+    }
+
+    /// Нажатие; `secondary` — кнопка использования (ПКМ).
+    pub fn click(&mut self, cfg: &mut Config, w: f32, h: f32, secondary: bool) -> Click {
+        let (areas, _) = self.areas(cfg, w, h);
+        let cursor = self.cursor;
+        let Some(a) = areas.iter().find(|a| inside(a, cursor)) else {
+            return Click::None;
+        };
+        let confirm = self.confirm.take();
+        let report = |r: Result<String, String>| Click::Message(r.unwrap_or_else(|e| e));
+        match a.target {
+            Target::Header(i) => {
+                if secondary {
+                    self.panels[i].closed = !self.panels[i].closed;
+                } else {
+                    self.drag = Some((a.target, cursor.0 - a.x, cursor.1 - a.y));
+                }
+            }
+            Target::Module(m) => {
+                if secondary {
+                    match self.expanded.iter().position(|e| *e == m) {
+                        Some(i) => {
+                            self.expanded.remove(i);
+                        }
+                        None => self.expanded.push(m),
+                    }
+                } else {
+                    cfg.toggle(m);
+                    let state = if cfg.is_on(m) { "ON" } else { "OFF" };
+                    return Click::Message(format!("{} {state}", m.title()));
+                }
+            }
+            Target::Cycle(i) => {
+                if OPTIONS[i].module.is_none() && OPTIONS[i].key == "view" {
+                    self.view = (self.view + 1) % 3;
+                } else {
+                    cfg.step(i, secondary);
+                }
+            }
+            Target::Slider(i) => {
+                if secondary {
+                    cfg.set(i, usize::from(OPTIONS[i].default));
+                } else {
+                    self.drag = Some((a.target, a.x + 5.0, a.w - 10.0));
+                    self.drag(cfg, true, w, h);
+                }
+            }
+            Target::Swatches(i) => {
+                let n = options::COLORS.len();
+                let at = ((cursor.0 - a.x - 4.0) / ((a.w - 8.0) / n as f32)).floor();
+                if cursor.1 >= a.y + 10.0 {
+                    cfg.set(i, at.clamp(0.0, (n - 1) as f32) as usize);
+                } else {
+                    cfg.step(i, secondary);
+                }
+            }
+            Target::Bind(m) => {
+                let n = &mut cfg.binds[m as usize];
+                *n = (*n + if secondary { BINDS } else { 1 }) % (BINDS + 1);
+            }
+            Target::Scroll(i, by) => self.scroll(i, by),
+            Target::Page(page) => self.page = page,
+            Target::Theme(i) => cfg.set_global("theme", i),
+            Target::Load(i) => {
+                if let Some(name) = self.profiles.get(i) {
+                    return report(cfg.load_profile(name));
+                }
+            }
+            Target::Save(i) => {
+                if let Some(name) = self.profiles.get(i) {
+                    return report(cfg.save_profile(name));
+                }
+            }
+            Target::Delete(i) => {
+                if confirm != Some(i) {
+                    self.confirm = Some(i);
+                } else if let Some(name) = self.profiles.get(i) {
+                    let reply = Config::delete_profile(name);
+                    self.profiles = Config::profiles();
+                    return report(reply);
+                }
+            }
+            Target::New => {
+                let reply = cfg.new_profile();
+                self.profiles = Config::profiles();
+                return report(reply);
+            }
+            Target::Preset(i) => {
+                cfg.preset(i);
+                return Click::Message(format!("Набор {}", PRESETS[i].0));
+            }
+            Target::Element(i) => {
+                if secondary {
+                    cfg.hud[i] = None;
+                } else {
+                    self.drag = Some((a.target, cursor.0 - a.x, cursor.1 - a.y));
+                }
+            }
+            Target::ResetHud => cfg.hud = [None; ELEMENTS.len()],
+            Target::ResetPanels => self.panels = [Panel::default(); PANELS],
+            Target::AllOff => cfg.disable_all(),
+            Target::Close => return Click::Close,
+        }
+        Click::None
     }
 
     pub fn draw(&self, c: &mut Canvas, cfg: &Config, w: f32, h: f32) {
-        let (column, x, y, width, height) = self.frame(w, h);
         let ease = 1.0 - (1.0 - self.anim).powi(3);
-        // Окно выезжает снизу; нажимаемые области те же, только сдвинуты.
-        let slide = ((1.0 - ease) * 24.0).floor();
-        let areas = self.areas(w, h);
-        let hover = self.hovered(&areas);
-        let ink = c.ink;
-        let solid = 0xFF00_0000 | ink;
-        let base = if cfg.white { 0x00FF_FFFF } else { 0x000A_0A0A };
-        let panel = base | ((ease * 235.0) as u32) << 24;
-        let soft = ink | 0x2400_0000;
+        let slide = ((1.0 - ease) * 18.0).floor();
+        let (areas, back) = self.areas(cfg, w, h);
+        let hover = areas.iter().find(|a| inside(a, self.cursor));
+        let (_, bg, _, ink) = cfg.theme();
+        let accent = 0xFF00_0000 | c.accent;
+        let panel = bg | ((ease * 232.0) as u32) << 24;
+        let soft = ink | 0x2000_0000;
+        let dim = ink | 0x9000_0000;
+        // Текст поверх акцента: чёрный на светлом, белый на тёмном.
+        let luma = ((c.accent >> 16 & 255) * 3 + (c.accent >> 8 & 255) * 6 + (c.accent & 255)) / 10;
+        let on_accent = if luma > 140 { 0xFF10_1010 } else { 0xFFFF_FFFF };
 
         c.fill(0.0, 0.0, w, h, ((ease * 110.0) as u32) << 24);
-        match self.page {
-            Page::Modules => {
-                for (i, (name, mods)) in Module::GROUPS.iter().enumerate() {
-                    let cx = x + i as f32 * (column + GAP);
-                    let tall = HEADER + mods.len() as f32 * ROW + 4.0;
-                    rounded(c, cx, y + slide, column, tall, panel);
-                    let tw = render::text_width(name);
-                    c.text(cx + ((column - tw) / 2.0).floor(), y + slide + 5.0, name, ink);
-                    c.fill(cx + 8.0, y + slide + HEADER - 2.0, column - 16.0, 1.0, solid);
-                }
+        for (i, (x, y, bw, bh)) in back.iter().copied().enumerate() {
+            rounded(c, x, y + slide, bw, bh, panel);
+            let title = match self.page {
+                Page::Gui => Module::GROUPS[i].0,
+                Page::Themes => "THEMES",
+                _ => "CONFIGS",
+            };
+            let tw = render::text_width(title);
+            c.text(x + ((bw - tw) / 2.0).floor(), y + slide + 4.0, title, 0xFF00_0000 | ink);
+            c.fill(x + 6.0, y + slide + HEADER - 2.0, bw - 12.0, 1.0, accent);
+        }
+        if self.page == Page::Configs
+            && let Some((x, ..)) = back.first().copied()
+        {
+            for (i, name) in self.profiles.iter().enumerate() {
+                let y = 8.0 + HEADER + ROW + 6.0 + i as f32 * (ROW + 3.0);
+                c.text(x + 8.0, y + slide + 3.0, name, 0xFF00_0000 | ink);
             }
-            Page::Configs | Page::Settings | Page::Module(_) => {
-                rounded(c, x, y + slide, width, height - BAR - GAP, panel);
-                let title = match self.page {
-                    Page::Configs => "CONFIGS",
-                    Page::Module(m) => m.title(),
-                    _ => "SETTINGS",
-                };
-                c.text(x + (width - render::text_width(title)) / 2.0, y + slide + 5.0, title, ink);
-            }
+        }
+        if self.page == Page::Hud {
+            let hint = "Тащи блоки зажатой атакой, ПКМ — вернуть на место";
+            c.text((w - render::text_width(hint)) / 2.0, 30.0, hint, 0xFFFF_FFFF);
         }
 
         for a in &areas {
-            let over = hover.is_some_and(|o| o.x == a.x && o.y == a.y);
-            let ay = a.y + slide;
+            let over = hover.is_some_and(|o| o.x == a.x && o.y == a.y && o.target == a.target);
+            let y = a.y + slide;
+            let text = 0xFF00_0000 | ink;
+            let button = |c: &mut Canvas, label: &str, active: bool| {
+                rounded(c, a.x, y, a.w, a.h, if active { accent } else { panel });
+                if over && !active {
+                    rounded(c, a.x, y, a.w, a.h, ink | 0x4000_0000);
+                }
+                let label = fit(label, a.w - 4.0);
+                let tw = render::text_width(&label);
+                let color = if active { on_accent } else { text };
+                c.text(a.x + ((a.w - tw) / 2.0).floor(), y + ((a.h - 8.0) / 2.0).floor(), &label, color);
+            };
             match a.target {
+                Target::Header(i) => {
+                    let mark = if self.panels[i].closed { "+" } else { "-" };
+                    c.text(a.x + a.w - 9.0, y + 4.0, mark, dim);
+                }
                 Target::Module(m) => {
                     let on = cfg.is_on(m);
                     if on {
-                        c.fill(a.x + 2.0, ay, a.w - 4.0, a.h - 1.0, soft);
-                        c.fill(a.x + 2.0, ay, 2.0, a.h - 1.0, solid);
+                        rounded(c, a.x + 2.0, y, a.w - 4.0, a.h - 1.0, accent);
                     }
                     if over {
-                        c.fill(a.x + 2.0, ay, a.w - 4.0, a.h - 1.0, soft);
+                        c.fill(a.x + 2.0, y, a.w - 4.0, a.h - 1.0, soft);
                     }
-                    c.text(a.x + 7.0, ay + 3.0, m.title(), ink);
-                    // Точка: у функции есть настройки.
-                    if !settings_of(m).is_empty() {
-                        let size = if self.setup { 4.0 } else { 2.0 };
-                        c.fill(a.x + 3.0, ay + 6.0, size, size, solid);
-                    }
-                    // Переключатель, если название оставляет место.
-                    if render::text_width(m.title()) + 28.0 < a.w {
-                        let (sx, sy) = (a.x + a.w - 18.0, ay + 4.0);
-                        rounded(c, sx, sy, 14.0, 7.0, if on { solid } else { 0x8070_7070 });
-                        let knob = if on { sx + 8.0 } else { sx + 1.0 };
-                        c.fill(knob, sy + 1.0, 5.0, 5.0, if on { 0xFF00_0000 | base } else { solid });
-                    }
+                    let color = if on { on_accent } else { dim };
+                    c.text(a.x + 6.0, y + 2.0, &fit(m.title(), a.w - 16.0), color);
+                    let mark = if self.expanded.contains(&m) { "-" } else { "+" };
+                    c.text(a.x + a.w - 9.0, y + 2.0, mark, color);
                 }
-                Target::Option(id) => {
-                    rounded(c, a.x, ay, a.w, a.h, if over { ink | 0x5000_0000 } else { soft });
-                    let label = if id == ENABLE {
-                        let on = matches!(self.page, Page::Module(m) if cfg.is_on(m));
-                        format!("Enabled: {}", if on { "ON" } else { "OFF" })
-                    } else if id == VIEW {
-                        format!("Camera: {}", VIEWS[self.view])
+                Target::Cycle(i) => {
+                    let o = &OPTIONS[i];
+                    c.fill(a.x + 4.0, y, a.w - 8.0, a.h - 1.0, soft);
+                    if over {
+                        c.fill(a.x + 4.0, y, a.w - 8.0, a.h - 1.0, soft);
+                    }
+                    let value = if o.module.is_none() && o.key == "view" {
+                        o.values[self.view]
                     } else {
-                        option_label(cfg, id)
+                        o.values[usize::from(cfg.opts[i])]
                     };
-                    c.text(a.x + 6.0, ay + 4.0, &label, ink);
+                    let label = format!("{}: {value}", o.label);
+                    let label = if render::text_width(&label) > a.w - 12.0 { value } else { &label };
+                    c.text(a.x + 7.0, y + 2.0, &fit(label, a.w - 12.0), text);
                 }
-                _ => {
-                    let (label, active) = match a.target {
-                        Target::Page(p) => {
-                            let name = match p {
-                                Page::Modules => "Modules",
-                                Page::Configs => "Configs",
-                                _ => "Settings",
-                            };
-                            (name, p == self.page)
+                Target::Slider(i) => {
+                    let o = &OPTIONS[i];
+                    let n = usize::from(cfg.opts[i]);
+                    let value = o.values[n];
+                    let vw = render::text_width(value);
+                    c.fill(a.x + 4.0, y, a.w - 8.0, a.h - 1.0, soft);
+                    c.text(a.x + 6.0, y + 2.0, &fit(o.label, a.w - 16.0 - vw), dim);
+                    c.text(a.x + a.w - 6.0 - vw, y + 2.0, value, text);
+                    let (tx, tw) = (a.x + 5.0, a.w - 10.0);
+                    let part = n as f32 / (o.values.len() - 1) as f32;
+                    c.fill(tx, y + 12.0, tw, 2.0, ink | 0x5000_0000);
+                    c.fill(tx, y + 12.0, tw * part, 2.0, accent);
+                    rounded(c, tx + tw * part - 2.0, y + 10.0, 5.0, 6.0, accent);
+                }
+                Target::Swatches(i) => {
+                    let n = usize::from(cfg.opts[i]);
+                    c.fill(a.x + 4.0, y, a.w - 8.0, a.h - 1.0, soft);
+                    let label = format!("{}: {}", OPTIONS[i].label, options::COLORS[n]);
+                    c.text(a.x + 6.0, y + 2.0, &fit(&label, a.w - 10.0), dim);
+                    let step = (a.w - 8.0) / options::COLORS.len() as f32;
+                    for k in 0..options::COLORS.len() {
+                        let sx = a.x + 4.0 + k as f32 * step;
+                        if k == n {
+                            c.fill(sx, y + 11.0, step, 8.0, text);
                         }
-                        Target::Setup => ("Setup", self.setup),
-                        Target::AllOff => ("Disable all", false),
-                        _ => ("Close", false),
-                    };
-                    rounded(c, a.x, ay, a.w, a.h, panel);
-                    if over || active {
-                        rounded(c, a.x, ay, a.w, a.h, ink | 0x4000_0000);
+                        let rgb = options::rgb(k, c.accent, self.anim);
+                        c.fill(sx + 1.0, y + 12.0, step - 2.0, 6.0, 0xFF00_0000 | rgb);
                     }
-                    let tw = render::text_width(label);
-                    c.text(a.x + ((a.w - tw) / 2.0).floor(), ay + 5.0, label, ink);
                 }
+                Target::Bind(m) => {
+                    c.fill(a.x + 4.0, y, a.w - 8.0, a.h - 1.0, soft);
+                    let n = cfg.binds[m as usize];
+                    let label = if n == 0 { "Bind: -".to_string() } else { format!("Bind: key {n}") };
+                    c.text(a.x + 7.0, y + 2.0, &label, if over { text } else { dim });
+                }
+                Target::Scroll(_, by) => {
+                    if over {
+                        c.fill(a.x, y, a.w, a.h, soft);
+                    }
+                    let label = if by < 0 { "up" } else { "down" };
+                    c.text(a.x + (a.w - render::text_width(label)) / 2.0, y + 2.0, label, dim);
+                }
+                Target::Page(p) => {
+                    let name = PAGES.iter().find(|n| n.0 == p).map_or("", |n| n.1);
+                    button(c, name, p == self.page);
+                }
+                Target::Theme(i) => {
+                    let (name, bg, ac, fg) = THEMES[i];
+                    let ac = if ac == 0 { options::rainbow(0.3) } else { ac };
+                    if i == cfg.global("theme") || over {
+                        rounded(c, a.x - 1.0, y - 1.0, a.w + 2.0, a.h + 2.0, accent);
+                    }
+                    rounded(c, a.x, y, a.w, a.h, 0xFF00_0000 | bg);
+                    let label = fit(name, a.w - 4.0);
+                    c.text(a.x + (a.w - render::text_width(&label)) / 2.0, y + 5.0, &label, 0xFF00_0000 | fg);
+                    c.fill(a.x + 6.0, y + 17.0, a.w - 12.0, 4.0, 0xFF00_0000 | ac);
+                }
+                Target::Load(_) => button(c, "Load", false),
+                Target::Save(_) => button(c, "Save", false),
+                Target::Delete(i) => {
+                    button(c, if self.confirm == Some(i) { "Sure?" } else { "Delete" }, false);
+                }
+                Target::New => button(c, "+ New config", false),
+                Target::Preset(i) => button(c, PRESETS[i].0, false),
+                Target::Element(i) => {
+                    c.fill(a.x, y, a.w, a.h, if over { soft | 0x4000_0000 } else { panel });
+                    c.fill(a.x, y, a.w, 1.0, accent);
+                    c.text(a.x + 3.0, y + 3.0, &fit(BOXES[i].0, a.w - 6.0), text);
+                }
+                Target::ResetHud => button(c, "Reset HUD", false),
+                Target::ResetPanels => button(c, "Reset windows", false),
+                Target::AllOff => button(c, "Disable all", false),
+                Target::Close => button(c, "Close", false),
             }
         }
 
@@ -408,8 +687,8 @@ impl Menu {
             let tw = render::text_width(about) + 10.0;
             let tx = (self.cursor.0 + 10.0).min(w - tw - 2.0);
             let ty = (self.cursor.1 + 12.0).min(h - 16.0);
-            rounded(c, tx, ty, tw, 14.0, 0xFF00_0000 | base);
-            c.text(tx + 5.0, ty + 3.0, about, ink);
+            rounded(c, tx, ty, tw, 14.0, 0xFF00_0000 | bg);
+            c.text(tx + 5.0, ty + 3.0, about, 0xFF00_0000 | ink);
         }
 
         let (cx, cy) = self.cursor;

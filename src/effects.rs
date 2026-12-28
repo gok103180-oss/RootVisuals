@@ -2,6 +2,7 @@
 use crate::{
     config::{Config, Module},
     draw::Canvas,
+    options,
 };
 use horizon_mod_sdk::{
     render::{Point, QuadShape, Shape},
@@ -24,6 +25,13 @@ pub struct Effects {
     left_foot: bool,
     /// Сколько ещё показывать надпись крита.
     pub crit_left: f32,
+    clock: f32,
+    /// Поставленные блоки: (блок, возраст).
+    flashes: Vec<([i32; 3], f32)>,
+    slashes: Vec<f32>,
+    ripples: Vec<f32>,
+    /// Осколки: (откуда, скорость, возраст).
+    debris: Vec<([f64; 3], [f64; 3], f32)>,
 }
 
 impl Effects {
@@ -44,6 +52,33 @@ impl Effects {
             self.bubbles.remove(0);
         }
         self.bubbles.push(0.0);
+    }
+    pub fn placed(&mut self, block: [i32; 3]) {
+        if self.flashes.len() >= 4 {
+            self.flashes.remove(0);
+        }
+        self.flashes.push((block, 0.0));
+    }
+    pub fn slash(&mut self) {
+        self.slashes = vec![0.0];
+    }
+    pub fn ripple(&mut self) {
+        if self.ripples.len() >= 3 {
+            self.ripples.remove(0);
+        }
+        self.ripples.push(0.0);
+    }
+    pub fn broken(&mut self, block: [i32; 3]) {
+        if self.debris.len() > 40 {
+            self.debris.clear();
+        }
+        let mid = [0, 1, 2].map(|i| f64::from(block[i]) + 0.5);
+        for i in 0..16 {
+            let a = f64::from(i) * 2.399;
+            let speed = 1.0 + f64::from(i % 4) * 0.5;
+            let v = [a.cos() * speed, 1.0 + f64::from(i % 5) * 0.5, a.sin() * speed];
+            self.debris.push((mid, v, 0.0));
+        }
     }
     pub fn crit(&mut self) {
         self.crit_left = 0.5;
@@ -75,6 +110,23 @@ impl Effects {
         }
     }
     pub fn age(&mut self, seconds: f32) {
+        self.clock += seconds;
+        for (_, age) in &mut self.flashes {
+            *age += seconds;
+        }
+        self.flashes.retain(|f| f.1 < 0.6);
+        for age in &mut self.slashes {
+            *age += seconds;
+        }
+        self.slashes.retain(|s| *s < 0.22);
+        for age in &mut self.ripples {
+            *age += seconds;
+        }
+        self.ripples.retain(|s| *s < 0.45);
+        for piece in &mut self.debris {
+            piece.2 += seconds;
+        }
+        self.debris.retain(|d| d.2 < 0.8);
         for ring in &mut self.rings {
             ring.1 += seconds;
         }
@@ -107,12 +159,14 @@ impl Effects {
         w: f32,
         h: f32,
     ) {
-        let white = 0x00FF_FFFF;
         let enabled = |m| cfg.is_on(m);
+        let accent = c.accent;
+        let time = self.clock;
+        let color_of = |m| options::rgb(cfg.opt(m, "color"), accent, time);
         if enabled(Module::Particles) {
             for age in &self.bursts {
                 let t = age / PARTICLE_LIFE;
-                let color = white | (((1.0 - t) * 255.0) as u32) << 24;
+                let color = color_of(Module::Particles) | (((1.0 - t) * 255.0) as u32) << 24;
                 let count = [6, 10, 16, 24][cfg.opt(Module::Particles, "count")];
                 for i in 0..count {
                     let angle = i as f32 * std::f32::consts::TAU / count as f32 + 0.3;
@@ -124,7 +178,7 @@ impl Effects {
         }
         for age in &self.bubbles {
             let t = age / PARTICLE_LIFE;
-            let color = white | (((1.0 - t) * 220.0) as u32) << 24;
+            let color = color_of(Module::HitBubble) | (((1.0 - t) * 220.0) as u32) << 24;
             let radius = 4.0 + t * [10.0, 18.0, 32.0][cfg.opt(Module::HitBubble, "size")];
             let at = |i: i32| {
                 let (sin, cos) = (i as f32 * std::f32::consts::TAU / 24.0).sin_cos();
@@ -134,10 +188,43 @@ impl Effects {
                 line(c, at(i), at(i + 1), 1.0, color);
             }
         }
+        if enabled(Module::SwordSlash) {
+            for age in &self.slashes {
+                let t = age / 0.22;
+                let rgb = color_of(Module::SwordSlash);
+                let at = |i: i32, r: f32| {
+                    let angle = -1.1 + i as f32 * 0.14;
+                    let (sin, cos) = angle.sin_cos();
+                    (w / 2.0 - 20.0 + cos * r, h / 2.0 + 10.0 + sin * r)
+                };
+                // Дуга проносится сверху вниз и тает.
+                let head = (t * 16.0) as i32;
+                for i in (head - 8).max(0)..head.min(14) {
+                    let alpha = (255 - (head - i) * 28).max(30) as u32;
+                    let color = rgb | ((alpha as f32 * (1.0 - t * 0.5)) as u32) << 24;
+                    let width = (8 - (head - i)).max(1) as f32;
+                    line(c, at(i, 70.0), at(i + 1, 70.0), width, color);
+                }
+            }
+        }
+        if enabled(Module::ClickRipple) {
+            for age in &self.ripples {
+                let t = age / 0.45;
+                let rgb = color_of(Module::ClickRipple) | (((1.0 - t) * 220.0) as u32) << 24;
+                let r = 3.0 + t * 26.0;
+                let at = |i: i32| {
+                    let (sin, cos) = (i as f32 * std::f32::consts::TAU / 16.0).sin_cos();
+                    (w / 2.0 + cos * r, h / 2.0 + sin * r * 0.45 + 8.0)
+                };
+                for i in 0..16 {
+                    line(c, at(i), at(i + 1), 2.0, rgb);
+                }
+            }
+        }
         let Some(camera) = camera else { return };
         if enabled(Module::Footprints) {
             for (at, yaw, age) in &self.steps {
-                let color = white | (((1.0 - age / 4.0) * 190.0) as u32) << 24;
+                let color = color_of(Module::Footprints) | (((1.0 - age / 4.0) * 190.0) as u32) << 24;
                 let (sin, cos) = f64::from(*yaw).to_radians().sin_cos();
                 let toe = [at[0] - sin * 0.14, at[1] + 0.02, at[2] + cos * 0.14];
                 let heel = [at[0] + sin * 0.14, at[1] + 0.02, at[2] - cos * 0.14];
@@ -151,7 +238,7 @@ impl Effects {
                 let t = age / RING_LIFE;
                 let kind = if *land { Module::LandCircle } else { Module::JumpCircle };
                 let radius = 0.4 + f64::from(t) * [0.8, 1.4, 2.4][cfg.opt(kind, "size")];
-                let color = white | (((1.0 - t) * 255.0) as u32) << 24;
+                let color = color_of(kind) | (((1.0 - t) * 255.0) as u32) << 24;
                 let point = |i: i32| {
                     let (sin, cos) = (f64::from(i) * std::f64::consts::TAU / 32.0).sin_cos();
                     [centre[0] + cos * radius, centre[1] + 0.05, centre[2] + sin * radius]
@@ -163,6 +250,25 @@ impl Effects {
                 }
             }
         }
+        if enabled(Module::PlaceEffect) {
+            for (block, age) in &self.flashes {
+                let fade = 1.0 - age / 0.6;
+                let rgb = color_of(Module::PlaceEffect);
+                block_faces(c, camera, *block, rgb | ((fade * 110.0) as u32) << 24);
+                block_box(c, camera, *block, 2.0, rgb | ((fade * 255.0) as u32) << 24);
+            }
+        }
+        if enabled(Module::BreakEffect) {
+            let rgb = color_of(Module::BreakEffect);
+            for (from, v, age) in &self.debris {
+                let t = f64::from(*age);
+                let p = [from[0] + v[0] * t, from[1] + v[1] * t - 6.0 * t * t, from[2] + v[2] * t];
+                if let Some((x, y)) = camera.project(p) {
+                    let alpha = ((1.0 - age / 0.8) * 255.0) as u32;
+                    c.fill(x - 1.0, y - 1.0, 3.0, 3.0, rgb | alpha << 24);
+                }
+            }
+        }
         if enabled(Module::Trail) {
             self.draw_trail(c, cfg, camera);
         }
@@ -170,12 +276,12 @@ impl Effects {
 
     /// Широкая лента из спины или линия по земле.
     fn draw_trail(&self, c: &mut Canvas, cfg: &Config, camera: &Camera) {
+        let white = options::rgb(cfg.opt(Module::Trail, "color"), c.accent, self.clock);
         let back = cfg.opt(Module::Trail, "style") == 0;
         let width = cfg.opt(Module::Trail, "width");
         let half = [0.12, 0.25, 0.45, 0.65][width];
         for pair in self.trail.windows(2) {
             let fade = (1.0 - pair[1].1 / self.trail_life).clamp(0.0, 1.0);
-            let white = 0x00FF_FFFF;
             let at = |p: [f64; 3], y: f64| [p[0], p[1] + y, p[2]];
             let (a, b) = (pair[0].0, pair[1].0);
             if !back {
@@ -315,7 +421,7 @@ impl Camera {
 }
 
 /// Четырёхугольник всегда в одном порядке обхода, как у `line`.
-fn quad(c: &mut Canvas, mut p: [(f32, f32); 4], color: u32) {
+pub fn quad(c: &mut Canvas, mut p: [(f32, f32); 4], color: u32) {
     let area: f32 = (0..4)
         .map(|i| p[i].0 * p[(i + 1) % 4].1 - p[(i + 1) % 4].0 * p[i].1)
         .sum();
@@ -364,13 +470,14 @@ pub fn world_particles(c: &mut Canvas, cfg: &Config, camera: &Camera, at: [f64; 
             wrap(rand(3.0) * 16.0, at[2]),
         ];
         if let Some((x, y)) = camera.project(point) {
-            c.fill(x, y, size, size, 0xB0FF_FFFF);
+            let rgb = options::rgb(cfg.opt(Module::WorldParticles, "color"), c.accent, time);
+            c.fill(x, y, size, size, 0xB000_0000 | rgb);
         }
     }
 }
 
 /// Контур блока, на который смотришь.
-pub fn block_box(c: &mut Canvas, camera: &Camera, block: [i32; 3], width: f32) {
+pub fn block_box(c: &mut Canvas, camera: &Camera, block: [i32; 3], width: f32, color: u32) {
     let corner = |i: usize| {
         [
             f64::from(block[0]) + (i & 1) as f64,
@@ -383,48 +490,12 @@ pub fn block_box(c: &mut Canvas, camera: &Camera, block: [i32; 3], width: f32) {
             if a & bit == 0
                 && let Some((p, q)) = camera.segment(corner(a), corner(a | bit))
             {
-                line(c, p, q, width, 0xFFFF_FFFF);
+                line(c, p, q, width, color);
             }
         }
     }
 }
 
-/// Примерная дуга полёта. Стены не учитываются: мод видит блоки только по взгляду.
-pub fn trajectory(c: &mut Canvas, camera: &Camera, eye: [f64; 3], yaw: f32, pitch: f32, item: &str) {
-    // (скорость блоков за тик, гравитация)
-    let (speed, gravity) = match item.rsplit(':').next().unwrap_or("") {
-        "bow" => (3.0, 0.05),
-        "crossbow" => (3.15, 0.05),
-        "trident" => (2.5, 0.05),
-        "ender_pearl" | "snowball" | "egg" => (1.5, 0.03),
-        "splash_potion" | "lingering_potion" | "experience_bottle" => (0.5, 0.05),
-        _ => return,
-    };
-    let (sy, cy) = f64::from(yaw).to_radians().sin_cos();
-    let (sp, cp) = f64::from(pitch).to_radians().sin_cos();
-    let mut v = [-sy * cp * speed, -sp * speed, cy * cp * speed];
-    let mut p = [eye[0], eye[1] - 0.1, eye[2]];
-    let mut last = None;
-    for _ in 0..80 {
-        for i in 0..3 {
-            p[i] += v[i];
-            v[i] *= 0.99;
-        }
-        v[1] -= gravity;
-        let point = camera.project(p);
-        if let (Some(a), Some(b)) = (last, point) {
-            line(c, a, b, 1.0, 0xD0FF_FFFF);
-        }
-        last = point;
-        // Останавливаемся на уровне ног.
-        if p[1] < eye[1] - EYE && v[1] < 0.0 {
-            if let Some((x, y)) = point {
-                c.fill(x - 3.0, y - 3.0, 6.0, 6.0, 0xC0FF_FFFF);
-            }
-            break;
-        }
-    }
-}
 
 /// Огоньки с хвостами кружат у пояса. На огонёк: 4 отрезка и точка.
 pub fn orbit(c: &mut Canvas, cfg: &Config, camera: &Camera, at: [f64; 3], time: f32) {
@@ -433,6 +504,7 @@ pub fn orbit(c: &mut Canvas, cfg: &Config, camera: &Camera, at: [f64; 3], time: 
     let radius = [0.6, 1.0, 1.5][cfg.opt(Module::Orbit, "radius")];
     let size = [2.0, 3.0, 5.0][cfg.opt(Module::Orbit, "size")];
     let turn = f64::from(time) * speed;
+    let rgb = options::rgb(cfg.opt(Module::Orbit, "color"), c.accent, time);
     for orb in 0..count {
         let start = turn + orb as f64 * std::f64::consts::TAU / count as f64;
         let point = |step: u32| {
@@ -447,9 +519,9 @@ pub fn orbit(c: &mut Canvas, cfg: &Config, camera: &Camera, at: [f64; 3], time: 
             if let Some((p, q)) = camera.segment(from, to) {
                 let alpha = 240 - step * 50;
                 let width = size * (1.0 - step as f32 * 0.18);
-                line(c, p, q, width, 0x00FF_FFFF | alpha << 24);
+                line(c, p, q, width, rgb | alpha << 24);
                 if step == 1 {
-                    c.fill(p.0 - size / 2.0, p.1 - size / 2.0, size, size, 0xFFFF_FFFF);
+                    c.fill(p.0 - size / 2.0, p.1 - size / 2.0, size, size, 0xFF00_0000 | rgb);
                 }
             }
             from = to;
@@ -458,12 +530,12 @@ pub fn orbit(c: &mut Canvas, cfg: &Config, camera: &Camera, at: [f64; 3], time: 
 }
 
 /// Углы и пояс чанка, в котором стоишь.
-pub fn chunk_border(c: &mut Canvas, camera: &Camera, at: [f64; 3], tall: f64) {
+pub fn chunk_border(c: &mut Canvas, camera: &Camera, at: [f64; 3], tall: f64, rgb: u32) {
     let (x0, z0) = ((at[0] / 16.0).floor() * 16.0, (at[2] / 16.0).floor() * 16.0);
     let y = at[1].floor();
     let mut segment = |a: [f64; 3], b: [f64; 3]| {
         if let Some((p, q)) = camera.segment(a, b) {
-            line(c, p, q, 1.0, 0xA0FF_FFFF);
+            line(c, p, q, 1.0, 0xA000_0000 | rgb);
         }
     };
     for (x, z) in [(x0, z0), (x0 + 16.0, z0), (x0 + 16.0, z0 + 16.0), (x0, z0 + 16.0)] {
@@ -488,5 +560,133 @@ pub fn speed_lines(c: &mut Canvas, count: u32, speed: f64, time: f32, w: f32, h:
         let at = |r: f32| (w / 2.0 + cos * w * r, h / 2.0 + sin * h * r);
         let color = 0x00FF_FFFF | ((power * t * 170.0) as u32) << 24;
         line(c, at(0.32 + t * 0.2), at(0.42 + t * 0.25), 1.0, color);
+    }
+}
+
+/// Залитые грани блока, видимые из камеры.
+pub fn block_faces(c: &mut Canvas, camera: &Camera, block: [i32; 3], color: u32) {
+    let lo = [0, 1, 2].map(|i| f64::from(block[i]));
+    for axis in 0..3 {
+        for side in [0.0, 1.0] {
+            let plane = lo[axis] + side;
+            let visible = if side > 0.0 { camera.eye[axis] > plane } else { camera.eye[axis] < plane };
+            if !visible {
+                continue;
+            }
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            let corner = |du: f64, dv: f64| {
+                let mut p = lo;
+                p[axis] = plane;
+                p[u] += du;
+                p[v] += dv;
+                camera.project(p)
+            };
+            if let (Some(a), Some(b), Some(d), Some(e)) =
+                (corner(0.0, 0.0), corner(1.0, 0.0), corner(1.0, 1.0), corner(0.0, 1.0))
+            {
+                quad(c, [a, b, d, e], color);
+            }
+        }
+    }
+}
+
+/// Дуга полёта предмета. Мод видит только блок по взгляду, поэтому точка
+/// падения считается на его высоте (или на уровне ног), стены не учитываются.
+pub struct Throw {
+    pub eye: [f64; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    /// Скорость игрока, блоков за тик: бросок её наследует.
+    pub velocity: [f64; 3],
+    pub ground: f64,
+}
+
+pub fn trajectory(c: &mut Canvas, camera: &Camera, throw: &Throw, item: &str, rgb: u32) {
+    // (скорость, гравитация)
+    let (speed, gravity) = match item.rsplit(':').next().unwrap_or("") {
+        "bow" => (3.0, 0.05),
+        "crossbow" => (3.15, 0.05),
+        "trident" => (2.5, 0.05),
+        "ender_pearl" | "snowball" | "egg" => (1.5, 0.03),
+        "wind_charge" => (1.5, 0.0),
+        "splash_potion" | "lingering_potion" => (0.5, 0.05),
+        "experience_bottle" => (0.7, 0.07),
+        _ => return,
+    };
+    let arrow = speed >= 2.5;
+    let (sy, cy) = f64::from(throw.yaw).to_radians().sin_cos();
+    let (sp, cp) = f64::from(throw.pitch).to_radians().sin_cos();
+    let mut v = [-sy * cp * speed, -sp * speed, cy * cp * speed];
+    for (part, own) in v.iter_mut().zip(throw.velocity) {
+        *part += own;
+    }
+    let mut p = [throw.eye[0], throw.eye[1] - 0.1, throw.eye[2]];
+    // Начало рисуется от руки и за несколько тиков сходится с настоящим путём,
+    // иначе от первого лица дуга сливается в точку.
+    let hand = [-cy * 0.35, -0.3, -sy * 0.35];
+    let shown = |p: [f64; 3], tick: u32| {
+        let k = (1.0 - f64::from(tick) / 14.0).max(0.0);
+        [p[0] + hand[0] * k, p[1] + hand[1] * k, p[2] + hand[2] * k]
+    };
+    let mut last = shown(p, 0);
+    let mut landing = None;
+    for tick in 1..=140 {
+        // Порядок как в игре: у стрел и трезубца сначала перемещение,
+        // у бросаемых предметов — гравитация и сопротивление.
+        let old = p;
+        if arrow {
+            for i in 0..3 {
+                p[i] += v[i];
+            }
+        }
+        if !arrow {
+            v[1] -= gravity;
+        }
+        for part in &mut v {
+            *part *= 0.99;
+        }
+        if arrow {
+            v[1] -= gravity;
+        } else {
+            for i in 0..3 {
+                p[i] += v[i];
+            }
+        }
+        let hit = v[1] < 0.0 && p[1] <= throw.ground;
+        if hit {
+            let t = (old[1] - throw.ground) / (old[1] - p[1]).max(1e-6);
+            p = [0, 1, 2].map(|i| old[i] + (p[i] - old[i]) * t.clamp(0.0, 1.0));
+        }
+        let next = shown(p, tick);
+        if let Some((a, b)) = camera.segment(last, next) {
+            line(c, a, b, 4.0, rgb | 0x4000_0000);
+            line(c, a, b, 1.5, rgb | 0xFF00_0000);
+        }
+        last = next;
+        if hit {
+            landing = Some((p, tick));
+            break;
+        }
+    }
+    let Some((at, ticks)) = landing else { return };
+    let point = |i: i32, r: f64| {
+        let (sin, cos) = (f64::from(i) * std::f64::consts::TAU / 24.0).sin_cos();
+        [at[0] + cos * r, at[1] + 0.03, at[2] + sin * r]
+    };
+    for r in [0.25, 0.6] {
+        for i in 0..24 {
+            if let Some((a, b)) = camera.segment(point(i, r), point(i + 1, r)) {
+                line(c, a, b, 2.0, rgb | 0xFF00_0000);
+            }
+        }
+    }
+    if let Some((x, y)) = camera.project([at[0], at[1] + 0.9, at[2]]) {
+        let meters = (at[0] - throw.eye[0]).hypot(at[2] - throw.eye[2]);
+        let label = format!("{meters:.0}m  {:.1}s", ticks as f32 / 20.0);
+        let ink = c.ink;
+        let back = c.back;
+        let width = horizon_mod_sdk::render::text_width(&label) + 6.0;
+        c.fill(x - width / 2.0, y - 6.0, width, 11.0, back);
+        c.text(x - width / 2.0 + 3.0, y - 4.0, &label, ink);
     }
 }

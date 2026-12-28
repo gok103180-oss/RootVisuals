@@ -1,10 +1,12 @@
-//! RootVisuals: чёрно-белые визуалы для Horizon Android 0.7.8.
+//! RootVisuals: визуалы для Horizon Android 0.7.8.
 mod config;
 mod draw;
 mod effects;
 mod extra;
+mod features;
 mod menu;
 mod options;
+mod waypoints;
 
 use config::{Config, Module};
 use horizon_mod_sdk::{
@@ -13,11 +15,19 @@ use horizon_mod_sdk::{
     render::{self, Corner, FarTerrain, Minimap, Zoom},
 };
 
-const KEYS: [(&str, &str, &str); 4] = [
+const KEYS: [(&str, &str, &str); 12] = [
     ("view", "RootVisuals: follow F5", "key.keyboard.f5"),
     ("menu", "RootVisuals: menu", "key.keyboard.right.shift"),
     ("zoom", "RootVisuals: zoom", "key.keyboard.c"),
     ("wp", "RootVisuals: waypoint", "key.keyboard.b"),
+    ("bind1", "RootVisuals: bind 1", "key.keyboard.r"),
+    ("bind2", "RootVisuals: bind 2", "key.keyboard.g"),
+    ("bind3", "RootVisuals: bind 3", "key.keyboard.h"),
+    ("bind4", "RootVisuals: bind 4", "key.keyboard.j"),
+    ("bind5", "RootVisuals: bind 5", "key.keyboard.k"),
+    ("bind6", "RootVisuals: bind 6", "key.keyboard.n"),
+    ("bind7", "RootVisuals: bind 7", "key.keyboard.v"),
+    ("bind8", "RootVisuals: bind 8", "key.keyboard.x"),
 ];
 
 #[derive(Default)]
@@ -59,6 +69,18 @@ pub struct RootVisuals {
     last_tick: u64,
     drawn: bool,
     falling: bool,
+    pub waypoints: waypoints::Waypoints,
+    /// Скорость игрока, блоков за тик.
+    pub velocity: [f64; 3],
+    /// Высота текущего падения.
+    pub fall: f64,
+    peak: f64,
+    pub stopwatch: f32,
+    pub speed_history: Vec<f32>,
+    pub fps_history: Vec<f32>,
+    sample: f32,
+    /// Блок под прицелом на прошлом кадре: (блок, дистанция, yaw, pitch).
+    aim: Option<([i32; 3], f64, f32, f32)>,
 }
 
 impl RootVisuals {
@@ -86,10 +108,44 @@ impl RootVisuals {
         self.update_zoom();
     }
 
+    /// Метка на блок, на который смотришь.
     fn set_waypoint(&mut self) -> Result<String, String> {
         let p = game::get_player().ok_or("Зайди в мир")?;
-        self.extra.waypoint = Some([p.x, p.y, p.z]);
-        Ok("Метка поставлена".into())
+        let hit = game::raycast(256.0).ok_or("Смотри на блок")?;
+        let block = [hit.block_x, hit.block_y, hit.block_z];
+        let color = self.cfg.opt(Module::Waypoint, "color");
+        Ok(self.waypoints.toggle(block, color, &p.dimension))
+    }
+
+    /// Замечает поставленные и сломанные блоки по смене блока под прицелом:
+    /// другого способа у модов нет.
+    fn watch_blocks(&mut self, attack: bool, use_: bool) {
+        let want_place = self.cfg.is_on(Module::PlaceEffect);
+        let want_break = self.cfg.is_on(Module::BreakEffect);
+        if !want_place && !want_break {
+            self.aim = None;
+            return;
+        }
+        let now = game::get_player().and_then(|p| {
+            let hit = game::raycast(5.0)?;
+            let d = ((hit.x - p.x).powi(2) + (hit.y - p.y - self.eye).powi(2) + (hit.z - p.z).powi(2))
+                .sqrt();
+            Some(([hit.block_x, hit.block_y, hit.block_z], d, p.yaw, p.pitch))
+        });
+        if let (Some((old, far, yaw, pitch)), Some((new, near, y2, p2))) = (self.aim, now)
+            && old != new
+            && (yaw - y2).abs() < 1.5
+            && (pitch - p2).abs() < 1.5
+        {
+            let apart: i32 = (0..3).map(|i| (old[i] - new[i]).abs()).sum();
+            if want_place && use_ && apart == 1 && near < far - 0.05 {
+                self.effects.placed(new);
+            }
+            if want_break && attack && near > far + 0.05 {
+                self.effects.broken(old);
+            }
+        }
+        self.aim = now;
     }
 
     /// Ночное зрение выдаётся командой, поэтому нужны читы.
@@ -147,7 +203,7 @@ impl RootVisuals {
         let (factor, smooth, turn) = if self.menu.open {
             (1.001, false, menu::TURN)
         } else if self.zooming {
-            (self.cfg.zoom, true, 1.0 / self.cfg.zoom)
+            (self.cfg.zoom(), true, 1.0 / self.cfg.zoom())
         } else {
             (1.0, false, 1.0)
         };
@@ -162,15 +218,17 @@ impl RootVisuals {
         let (w, h) = render::gui_size();
         if open {
             self.menu.show(w, h);
-        } else {
-            self.menu.open = false;
+        } else if self.menu.open {
+            self.menu.close();
+            self.apply();
         }
+        input::claim_wheel(self.menu.open);
         self.update_zoom();
     }
 
     fn click(&mut self, secondary: bool) {
         let (w, h) = render::gui_size();
-        let before = self.cfg.clone_state();
+        let before = self.cfg.text();
         match self.menu.click(&mut self.cfg, w, h, secondary) {
             menu::Click::Close => self.set_menu(false),
             menu::Click::Message(text) => {
@@ -180,7 +238,7 @@ impl RootVisuals {
             }
             menu::Click::None => {}
         }
-        if before != self.cfg.clone_state() {
+        if before != self.cfg.text() {
             self.apply();
         }
     }
@@ -219,7 +277,28 @@ impl RootVisuals {
                 let text = self.set_waypoint().unwrap_or_else(|e| e);
                 self.notify(text);
             }
-            _ => {}
+            _ => {
+                let Some(n) = name.strip_prefix("bind").and_then(|n| n.parse::<u8>().ok()) else {
+                    return;
+                };
+                if self.menu.open {
+                    return;
+                }
+                let mut changed = false;
+                for m in Module::ALL {
+                    if self.cfg.binds[*m as usize] == n {
+                        self.cfg.toggle(*m);
+                        changed = true;
+                        if self.cfg.is_on(Module::Notify) {
+                            let state = if self.cfg.is_on(*m) { "ON" } else { "OFF" };
+                            self.notify(format!("{} {state}", m.title()));
+                        }
+                    }
+                }
+                if changed {
+                    self.apply();
+                }
+            }
         }
     }
 }
@@ -228,6 +307,7 @@ impl Mod for RootVisuals {
     fn init() -> Result<(Self, Registration), String> {
         let mut m = RootVisuals {
             cfg: Config::load(),
+            waypoints: waypoints::Waypoints::load(),
             eye: effects::EYE,
             fov_mod: 1.0,
             ..Default::default()
@@ -251,10 +331,21 @@ impl Mod for RootVisuals {
         }
         let previous = self.last_pos;
         self.last_pos = pos;
+        let ticks = tick.saturating_sub(self.last_tick).max(1) as f64;
+        match (pos, previous) {
+            (Some((x, z)), Some((lx, lz))) if (x - lx).hypot(z - lz) < 10.0 => {
+                self.velocity[0] = (x - lx) / ticks;
+                self.velocity[2] = (z - lz) / ticks;
+            }
+            _ => self.velocity = [0.0; 3],
+        }
         if let Some(p) = game::get_player() {
             let dy = p.y - self.last_y;
             self.grounded = dy.abs() < 0.001;
             self.falling = dy < -0.05;
+            self.velocity[1] = if dy.abs() < 4.0 { dy } else { 0.0 };
+            self.peak = if self.grounded || dy.abs() > 8.0 { p.y } else { self.peak.max(p.y) };
+            self.fall = self.peak - p.y;
             let at = [p.x, p.y, p.z];
             // При прыжках подряд игрок не стоит на земле ни одного целого тика,
             // поэтому прыжок виден как резкий взлёт после падения или стояния.
@@ -295,8 +386,30 @@ impl Mod for RootVisuals {
         self.extra.age(seconds);
         self.swing = (self.swing - seconds * 4.0).max(0.0);
         self.toast.1 = (self.toast.1 - seconds).max(0.0);
+        if self.cfg.is_on(Module::Stopwatch) {
+            self.stopwatch += seconds;
+        } else {
+            self.stopwatch = 0.0;
+        }
+        self.sample += seconds;
+        if self.sample >= 0.1 {
+            self.sample = 0.0;
+            for (history, value) in [
+                (&mut self.speed_history, self.speed as f32),
+                (&mut self.fps_history, render::frame_stats().fps as f32),
+            ] {
+                history.push(value);
+                if history.len() > 40 {
+                    history.remove(0);
+                }
+            }
+        }
         for event in input::poll() {
             match event {
+                Event::Wheel(amount) if self.menu.open => {
+                    let (w, h) = render::gui_size();
+                    self.menu.wheel(amount, w, h);
+                }
                 Event::KeyDown(name) => self.key(&name),
                 Event::KeyUp(name) if name == "zoom" && self.zooming => self.set_zoom(false),
                 _ => {}
@@ -315,6 +428,12 @@ impl Mod for RootVisuals {
             if attacked || (use_ && !self.use_was_down) {
                 self.click(!attacked);
             }
+            if self.menu.open {
+                let (w, h) = render::gui_size();
+                if self.menu.drag(&mut self.cfg, attack, w, h) {
+                    self.apply();
+                }
+            }
         }
         // Зажатый или быстро нажатый прыжок запоминаем до тика.
         self.jumped |= down("key.jump") && !self.menu.open;
@@ -328,8 +447,14 @@ impl Mod for RootVisuals {
             if let Some(item) = input::held() {
                 self.extra.used(&item.id);
             }
+            if self.cfg.is_on(Module::ClickRipple) && !self.menu.open {
+                self.effects.ripple();
+            }
         }
         self.use_was_down = use_;
+        if !self.menu.open {
+            self.watch_blocks(attack, use_);
+        }
         if attacked && !self.menu.open {
             self.swing = 1.0;
             // Комбо считает только криты: удары в падении.
@@ -340,6 +465,9 @@ impl Mod for RootVisuals {
                 self.extra.attack(Some(&item.id));
             } else {
                 self.extra.attack(None);
+            }
+            if self.cfg.is_on(Module::SwordSlash) {
+                self.effects.slash();
             }
             // Крит: удар в падении.
             let crit = self.cfg.is_on(Module::Crit) && self.falling;
@@ -382,9 +510,14 @@ impl Mod for RootVisuals {
         }
         match args.trim() {
             "wp" => return self.set_waypoint().map(Some),
+            "wp del" => {
+                let p = game::get_player().ok_or("Зайди в мир")?;
+                self.waypoints.remove_nearest([p.x, p.y, p.z], &p.dimension);
+                return Ok(Some("Ближняя метка убрана".into()));
+            }
             "wp off" => {
-                self.extra.waypoint = None;
-                return Ok(Some("Метка убрана".into()));
+                self.waypoints.clear();
+                return Ok(Some("Все метки убраны".into()));
             }
             _ => {}
         }
