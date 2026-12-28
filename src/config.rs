@@ -54,6 +54,10 @@ modules! {
         Afterimage "ghost" "Afterimage" "Силуэты позади на бегу",
         Hitbox "hitbox" "My Hitbox" "Свой хитбокс (F5)",
         LookArrow "arrow" "Look Arrow" "Стрелка взгляда на земле",
+        RuneCircle "rune" "Rune Circle" "Магический круг под ногами",
+        Comets "comets" "Comets" "Две кометы вокруг тебя",
+        Hearts "hearts" "Hearts" "Сердечки вверх",
+        Confetti "confetti" "Confetti" "Салют после падения",
     }
     "WORLD": {
         BlockOverlay "overlay" "BlockOverlay" "Подсветка блока",
@@ -73,6 +77,7 @@ modules! {
         Bubbles "bubbles" "Bubbles" "Пузыри вверх",
         AimPoint "aim" "Aim Point" "Точка, куда смотришь",
         ReachCircle "reachring" "Reach Circle" "Круг дистанции удара",
+        Strike "strike" "Strike" "Молния там, куда бьёшь",
     }
     "SCREEN": {
         Damage "damage" "Damage FX" "Вспышка урона",
@@ -86,6 +91,8 @@ modules! {
         Hotbar "hotbar" "Hotbar Line" "Полоска над хотбаром",
         Aurora "aurora" "Aurora" "Сияние сверху экрана",
         Matrix "matrix" "Matrix" "Цифровой дождь по краям",
+        RainbowBorder "border_rgb" "RGB Border" "Радужная рамка",
+        SpeedRing "speedring" "Speed Ring" "Кольцо скорости у прицела",
     }
     "HUD": {
         Watermark "watermark" "Watermark" "Название в углу",
@@ -101,6 +108,9 @@ modules! {
         FpsGraph "fpsgraph" "FPS Graph" "График FPS",
         HpText "hptext" "HP Center" "HP под прицелом",
         ItemCount "count" "Item Count" "Количество над хотбаром",
+        Radar "radar" "WP Radar" "Радар меток",
+        CpsGraph "cpsgraph" "CPS Graph" "График кликов",
+        SlotPopup "slot" "Slot Popup" "Название выбранного предмета",
     }
     "INFO": {
         Fps "fps" "FPS" "Кадры в секунду",
@@ -122,6 +132,8 @@ modules! {
         Reach "reach" "Distance" "Дистанция до блока",
         NightTimer "nighttimer" "Night Timer" "Сколько до ночи или утра",
         MaxSpeed "maxspeed" "Max Speed" "Рекорд скорости",
+        Trip "trip" "Trip Meter" "Путь с момента включения",
+        OreHelper "ores" "Ore Level" "Какая руда на этой высоте",
     }
     "UTILITY": {
         Waypoint "waypoint" "Waypoints" "Метки на блоках (B)",

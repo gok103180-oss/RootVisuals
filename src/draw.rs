@@ -163,7 +163,10 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
     let solid = 0xFF00_0000 | c.accent;
 
     if m.menu.open {
+        let mark = c.out.len();
         m.menu.draw(&mut c, cfg, w, h);
+        let a = m.menu.shown();
+        c.fade(mark, a, 0.0, (1.0 - a) * 24.0);
         // Игра принимает не больше 1024 фигур; курсор (две последние) оставляем.
         if c.out.len() > 1024 {
             let cursor = c.out.split_off(c.out.len() - 2);
@@ -258,6 +261,18 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
             .map(|hit| [hit.x, hit.y, hit.z]);
         features::ground(&mut c, cfg, camera, at, p.yaw, aim, &m.crumbs, time);
         features::weather(&mut c, cfg, camera, at, time);
+        features::magic(&mut c, cfg, camera, at, time);
+        if cfg.is_on(Module::Confetti)
+            && let Some((from, age)) = m.confetti
+        {
+            features::confetti(&mut c, camera, from, age);
+        }
+        if cfg.is_on(Module::Strike)
+            && let Some((from, age)) = m.strike
+        {
+            let rgb = options::rgb(cfg.opt(Module::Strike, "color"), c.accent, time);
+            features::strike(&mut c, camera, from, age, rgb);
+        }
         let mark = c.out.len();
         if cfg.is_on(Module::Fireflies) {
             features::fireflies(&mut c, cfg, camera, at, time);
@@ -312,6 +327,7 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         c.fade(mark, cfg.level(Module::Trajectory), 0.0, 0.0);
     }
     features::sky(&mut c, cfg, m.session, w, h);
+    features::frames(&mut c, cfg, m.speed, m.session, w, h);
     let mark = c.out.len();
     if cfg.is_on(Module::Stars) {
         let count = [20, 40, 80][cfg.opt(Module::Stars, "count")];
@@ -427,6 +443,24 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         };
         let s = left / 20;
         lines.push((Module::NightTimer, format!("{name} in {}:{:02}", s / 60, s % 60)));
+    }
+    if cfg.is_on(Module::Trip) {
+        lines.push((Module::Trip, format!("Trip {:.0}m", m.trip)));
+    }
+    if cfg.is_on(Module::OreHelper)
+        && let Some(p) = &player
+        && p.dimension.ends_with("overworld")
+    {
+        // Где руда встречается чаще всего.
+        let ores = match p.y.floor() as i32 {
+            ..=-33 => "Diamond, Redstone",
+            -32..=-1 => "Gold, Lapis",
+            0..=31 => "Lapis, Iron",
+            32..=63 => "Copper",
+            64..=127 => "Coal",
+            _ => "Iron, Emerald",
+        };
+        lines.push((Module::OreHelper, format!("Y {}: {ores}", p.y.floor())));
     }
     if cfg.is_on(Module::MaxSpeed) {
         lines.push((Module::MaxSpeed, format!("Max {:.1} b/s", m.max_speed)));
@@ -600,7 +634,8 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
     c.fade(mark, a, 0.0, (1.0 - a) * 12.0);
     if m.toast.1 > 0.0 {
         let width = render::text_width(&m.toast.0) + 12.0;
-        let slide = (m.toast.1 * 4.0).min(1.0);
+        let slide = (m.toast_age * 5.0).min(m.toast.1 * 4.0).clamp(0.0, 1.0);
+        let slide = slide * slide * (3.0 - 2.0 * slide);
         let (x, y) = (w - (width + 4.0) * slide, h - 58.0);
         c.card(x, y, width, 16.0);
         c.text(x + 6.0, y + 4.0, &m.toast.0, ink);
@@ -753,6 +788,59 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
     let a = cfg.level(Module::LowHealth);
     c.fade(mark, a, 0.0, 0.0);
 
+    if cfg.is_on(Module::CpsGraph) {
+        let mark = c.out.len();
+        let (x, y) = layout.place(Anchor::BottomRight, 90.0, 34.0);
+        let (l, _) = input::clicks_per_second();
+        features::graph(&mut c, x, y, &m.cps_history, &format!("CPS {l}"));
+        let a = cfg.level(Module::CpsGraph);
+        c.fade(mark, a, (1.0 - a) * 30.0, 0.0);
+    }
+    if cfg.is_on(Module::Radar)
+        && let Some(p) = &player
+    {
+        let mark = c.out.len();
+        let (x, y) = layout.place(Anchor::BottomLeft, 56.0, 56.0);
+        let (mx, my) = (x + 28.0, y + 28.0);
+        let back = c.back;
+        menu::rounded(&mut c, x, y, 56.0, 56.0, back);
+        let grid = 0x4000_0000 | c.accent;
+        c.fill(mx, y + 4.0, 1.0, 48.0, grid);
+        c.fill(x + 4.0, my, 48.0, 1.0, grid);
+        // Бегущий луч; верх — куда смотришь.
+        let sweep = m.session * 2.5;
+        let beam = 0x9000_0000 | c.accent;
+        effects::line(&mut c, (mx, my), (mx + sweep.cos() * 24.0, my + sweep.sin() * 24.0), 1.0, beam);
+        let (sin, cos) = p.yaw.to_radians().sin_cos();
+        for wp in m.waypoints.list.iter().filter(|wp| wp.dimension == p.dimension) {
+            let to = waypoints::centre(wp.block);
+            let (dx, dz) = ((to[0] - m.feet[0]) as f32, (to[2] - m.feet[2]) as f32);
+            let (mut side, mut ahead) = (-dx * cos - dz * sin, -dx * sin + dz * cos);
+            // Дальние прижимаются к краю; край — 128 блоков.
+            side *= 24.0 / 128.0;
+            ahead *= 24.0 / 128.0;
+            let k = (24.0 / side.hypot(ahead).max(0.01)).min(1.0);
+            let rgb = 0xFF00_0000 | options::rgb(wp.color, c.accent, m.session);
+            c.fill(mx + side * k - 1.5, my - ahead * k - 1.5, 3.0, 3.0, rgb);
+        }
+        c.fill(mx - 1.0, my - 1.0, 3.0, 3.0, 0xFFFF_FFFF);
+        let a = cfg.level(Module::Radar);
+        c.fade(mark, a, (a - 1.0) * 30.0, 0.0);
+    }
+    if cfg.is_on(Module::SlotPopup)
+        && m.popup.1 > 0.0
+    {
+        let mark = c.out.len();
+        let width = render::text_width(&m.popup.0) + 14.0;
+        let y = h - 70.0;
+        let back = c.back;
+        menu::rounded(&mut c, cx - width / 2.0, y, width, 14.0, back);
+        c.text(cx - width / 2.0 + 7.0, y + 3.0, &m.popup.0, ink);
+        // Появляется снизу и тает.
+        let a = ((1.5 - m.popup.1) * 6.0).min(m.popup.1 * 3.0).clamp(0.0, 1.0);
+        c.fade(mark, a.min(cfg.level(Module::SlotPopup)), 0.0, (1.0 - a) * 8.0);
+    }
+
     // Список включённых функций.
     if cfg.is_on(Module::ModuleList) {
         let mut names: Vec<(&str, f32)> = Module::ALL
@@ -787,6 +875,14 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
             let a = a.min(cfg.level(Module::ModuleList));
             c.fade(mark, a, (1.0 - a) * (tw + 8.0), 0.0);
         }
+    }
+
+    // Закрывающееся меню уезжает поверх HUD.
+    let a = m.menu.shown();
+    if a > 0.0 {
+        let mark = c.out.len();
+        m.menu.draw(&mut c, cfg, w, h);
+        c.fade(mark, a, 0.0, (1.0 - a) * 24.0);
     }
 
     // Игра принимает не больше 1024 фигур.

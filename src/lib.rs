@@ -95,6 +95,17 @@ pub struct RootVisuals {
     pub anim: anim::Anim,
     /// Сколько секунд оптимизатор ещё держит лёгкий режим.
     lite: f32,
+    /// Сколько секунд висит уведомление (для выезда).
+    pub toast_age: f32,
+    last_toast: String,
+    /// Салют и молния: (точка, возраст).
+    pub confetti: Option<([f64; 3], f32)>,
+    pub strike: Option<([f64; 3], f32)>,
+    /// Название выбранного предмета и сколько секунд показывать.
+    pub popup: (String, f32),
+    slot: Option<(u32, String)>,
+    pub cps_history: Vec<f32>,
+    pub trip: f64,
 }
 
 /// Что оптимизатор убирает с экрана.
@@ -399,6 +410,10 @@ impl Mod for RootVisuals {
             // При прыжках подряд игрок не стоит на земле ни одного целого тика,
             // поэтому прыжок виден как резкий взлёт после падения или стояния.
             let jump = self.jumped && dy > 0.2 && self.last_dy < 0.05;
+            // Приземление после высоты от трёх блоков — салют.
+            if self.cfg.is_on(Module::Confetti) && self.fall > 3.0 && dy > self.last_dy + 0.1 && dy > -0.05 {
+                self.confetti = Some((at, 0.0));
+            }
             let landed = self.last_dy < -0.1 && dy > self.last_dy + 0.1 && (dy > -0.05 || jump);
             if jump {
                 let ground = previous.map_or(at, |(x, z)| [x, self.last_y, z]);
@@ -427,6 +442,7 @@ impl Mod for RootVisuals {
                 let step = (p.x - lx).hypot(p.z - lz);
                 // Телепорты не считаем.
                 if step < 10.0 {
+                    self.trip = if self.cfg.is_on(Module::Trip) { self.trip + step } else { 0.0 };
                     self.extra.distance += step;
                 }
             }
@@ -442,6 +458,30 @@ impl Mod for RootVisuals {
         self.smooth(seconds);
         self.optimize(seconds);
         self.anim.age(&self.cfg, seconds);
+        if self.toast.0 != self.last_toast {
+            self.last_toast = self.toast.0.clone();
+            self.toast_age = 0.0;
+        }
+        self.toast_age = if self.toast.1 > 0.0 { self.toast_age + seconds } else { 0.0 };
+        for (effect, life) in [(&mut self.confetti, 1.6), (&mut self.strike, 0.35)] {
+            if let Some((_, age)) = effect {
+                *age += seconds;
+                if *age > life {
+                    *effect = None;
+                }
+            }
+        }
+        self.popup.1 = (self.popup.1 - seconds).max(0.0);
+        if self.cfg.is_on(Module::SlotPopup) {
+            let now = input::held().map(|i| (i.slot, i.id));
+            if now != self.slot {
+                if let Some((_, id)) = &now {
+                    let name = id.rsplit(':').next().unwrap_or("").replace('_', " ");
+                    self.popup = (name, 1.5);
+                }
+                self.slot = now;
+            }
+        }
         self.click_flash = (self.click_flash - seconds).max(0.0);
         self.effects.age(seconds);
         self.extra.age(seconds);
@@ -481,7 +521,9 @@ impl Mod for RootVisuals {
         self.sample += seconds;
         if self.sample >= 0.1 {
             self.sample = 0.0;
+            let (cps, _) = input::clicks_per_second();
             for (history, value) in [
+                (&mut self.cps_history, cps as f32),
                 (&mut self.speed_history, self.speed as f32),
                 (&mut self.fps_history, render::frame_stats().fps as f32),
             ] {
@@ -506,12 +548,14 @@ impl Mod for RootVisuals {
         let attack = down("key.attack");
         let use_ = down("key.use");
         let attacked = attack && !self.attack_was_down;
+        self.menu.age(seconds);
         if self.menu.open {
+            let (w, h) = render::gui_size();
+            self.menu.track(&self.cfg, w, h);
             if let Some(p) = game::get_player() {
                 let (w, h) = render::gui_size();
                 self.menu.look(p.yaw, p.pitch, w, h);
             }
-            self.menu.age(seconds);
             if attacked || (use_ && !self.use_was_down) {
                 self.click(!attacked);
             }
@@ -553,6 +597,11 @@ impl Mod for RootVisuals {
                 self.extra.attack(Some(&item.id));
             } else {
                 self.extra.attack(None);
+            }
+            if self.cfg.is_on(Module::Strike)
+                && let Some(hit) = game::raycast(5.0)
+            {
+                self.strike = Some(([hit.x, hit.y, hit.z], 0.0));
             }
             if self.cfg.is_on(Module::SwordSlash) {
                 self.effects.slash();

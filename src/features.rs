@@ -412,3 +412,137 @@ fn wings(c: &mut Canvas, cfg: &Config, camera: &Camera, root: [f64; 3], yaw: f32
         }
     }
 }
+
+/// Магический круг, кометы, сердечки и конфетти.
+pub fn magic(c: &mut Canvas, cfg: &Config, camera: &Camera, feet: [f64; 3], time: f32) {
+    let t = f64::from(time);
+    let segment = |c: &mut Canvas, a: [f64; 3], b: [f64; 3], width: f32, argb: u32| {
+        if let Some((a, b)) = camera.segment(a, b) {
+            line(c, a, b, width, argb);
+        }
+    };
+    if cfg.is_on(Module::RuneCircle) {
+        let mark = c.out.len();
+        let rgb = color(c, cfg, Module::RuneCircle, time);
+        let y = feet[1] + 0.04;
+        ring(c, camera, [feet[0], y, feet[2]], 1.4, 32, 1.5, rgb | 0xD000_0000);
+        ring(c, camera, [feet[0], y, feet[2]], 1.15, 32, 1.0, rgb | 0x9000_0000);
+        // Две звезды-треугольника крутятся навстречу.
+        for (turn, shift) in [(t * 0.7, 0.0), (-t * 0.7, TAU / 6.0)] {
+            let corner = |i: i32| {
+                let (sin, cos) = (turn + shift + f64::from(i) * TAU / 3.0).sin_cos();
+                [feet[0] + cos * 1.15, y, feet[2] + sin * 1.15]
+            };
+            for i in 0..3 {
+                segment(c, corner(i), corner(i + 1), 1.0, rgb | 0xC000_0000);
+            }
+        }
+        c.fade(mark, cfg.level(Module::RuneCircle), 0.0, 0.0);
+    }
+    if cfg.is_on(Module::Comets) {
+        let mark = c.out.len();
+        let rgb = color(c, cfg, Module::Comets, time);
+        for comet in 0..2 {
+            let point = |back: i32| {
+                let a = t * 2.8 + f64::from(comet) * TAU / 2.0 - f64::from(back) * 0.13;
+                [feet[0] + a.cos(), feet[1] + 1.0 + (a * 1.5).sin() * 0.7, feet[2] + a.sin()]
+            };
+            for i in 0..12 {
+                let fade = (12 - i) as u32;
+                segment(c, point(i), point(i + 1), fade as f32 * 0.35, rgb | (fade * 20) << 24);
+            }
+            if let Some((x, y)) = camera.project(point(0)) {
+                c.fill(x - 1.5, y - 1.5, 3.0, 3.0, 0xFFFF_FFFF);
+            }
+        }
+        c.fade(mark, cfg.level(Module::Comets), 0.0, 0.0);
+    }
+    if cfg.is_on(Module::Hearts) {
+        let mark = c.out.len();
+        let rgb = color(c, cfg, Module::Hearts, time);
+        for i in 0..10 {
+            let seed = f64::from(i) * 5.31;
+            let life = (t * 0.45 + seed * 0.37).rem_euclid(1.0);
+            let point = [
+                feet[0] + (seed * 2.1).cos() * 1.1,
+                feet[1] + life * 2.4,
+                feet[2] + (seed * 2.1).sin() * 1.1,
+            ];
+            if let Some((x, y)) = camera.project(point) {
+                let argb = rgb | (((1.0 - life) * 230.0) as u32) << 24;
+                c.fill(x - 3.0, y - 2.0, 2.0, 2.0, argb);
+                c.fill(x + 1.0, y - 2.0, 2.0, 2.0, argb);
+                c.fill(x - 3.0, y, 6.0, 1.0, argb);
+                c.fill(x - 2.0, y + 1.0, 4.0, 1.0, argb);
+                c.fill(x - 1.0, y + 2.0, 2.0, 1.0, argb);
+            }
+        }
+        c.fade(mark, cfg.level(Module::Hearts), 0.0, 0.0);
+    }
+}
+
+/// Конфетти: `age` секунд с момента салюта из точки `from`.
+pub fn confetti(c: &mut Canvas, camera: &Camera, from: [f64; 3], age: f32) {
+    let t = f64::from(age);
+    for i in 0..40 {
+        let a = f64::from(i) * 2.399;
+        let speed = 0.8 + f64::from(i % 5) * 0.35;
+        let p = [
+            from[0] + a.cos() * speed * t,
+            from[1] + 0.2 + (2.5 + f64::from(i % 3)) * t - 3.5 * t * t,
+            from[2] + a.sin() * speed * t,
+        ];
+        if let Some((x, y)) = camera.project(p) {
+            let rgb = options::rainbow(i as f32 * 1.1);
+            let alpha = ((1.0 - age / 1.6).clamp(0.0, 1.0) * 255.0) as u32;
+            c.fill(x, y, 2.0, 3.0, rgb | alpha << 24);
+        }
+    }
+}
+
+/// Ломаная молния над точкой удара.
+pub fn strike(c: &mut Canvas, camera: &Camera, at: [f64; 3], age: f32, rgb: u32) {
+    let fade = ((1.0 - age / 0.35).clamp(0.0, 1.0) * 255.0) as u32;
+    let point = |i: i32| {
+        let k = f64::from(i);
+        let jag = if i == 0 { 0.0 } else { 0.22 };
+        [at[0] + (k * 12.9).sin() * jag, at[1] + k * 0.45, at[2] + (k * 7.7).cos() * jag]
+    };
+    for i in 0..8 {
+        if let Some((a, b)) = camera.segment(point(i), point(i + 1)) {
+            line(c, a, b, 5.0, rgb | (fade / 3) << 24);
+            line(c, a, b, 1.5, 0x00FF_FFFF | fade << 24);
+        }
+    }
+}
+
+/// Радужная рамка и кольцо скорости у прицела.
+pub fn frames(c: &mut Canvas, cfg: &Config, speed: f64, time: f32, w: f32, h: f32) {
+    if cfg.is_on(Module::RainbowBorder) {
+        let mark = c.out.len();
+        // Каждая сторона режется на куски своего цвета.
+        for i in 0..24 {
+            let part = i as f32 / 24.0;
+            let color = |side: f32| 0xE000_0000 | options::rainbow(time * 2.0 + (side + part) / 4.0 * 6.67);
+            c.fill(part * w, 0.0, w / 24.0 + 0.5, 2.0, color(0.0));
+            c.fill(w - 2.0, part * h, 2.0, h / 24.0 + 0.5, color(1.0));
+            c.fill(w - (part + 1.0 / 24.0) * w, h - 2.0, w / 24.0 + 0.5, 2.0, color(2.0));
+            c.fill(0.0, h - (part + 1.0 / 24.0) * h, 2.0, h / 24.0 + 0.5, color(3.0));
+        }
+        c.fade(mark, cfg.level(Module::RainbowBorder), 0.0, 0.0);
+    }
+    if cfg.is_on(Module::SpeedRing) {
+        let mark = c.out.len();
+        let rgb = color(c, cfg, Module::SpeedRing, time);
+        let part = (speed / 8.0).clamp(0.0, 1.0) as f32;
+        let at = |i: i32| {
+            let angle = i as f32 / 32.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            (w / 2.0 + angle.cos() * 14.0, h / 2.0 + angle.sin() * 14.0)
+        };
+        for i in 0..32 {
+            let lit = (i as f32) < part * 32.0;
+            line(c, at(i), at(i + 1), 1.5, rgb | if lit { 0xF000_0000 } else { 0x3000_0000 });
+        }
+        c.fade(mark, cfg.level(Module::SpeedRing), 0.0, 0.0);
+    }
+}

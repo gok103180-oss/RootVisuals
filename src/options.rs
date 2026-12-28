@@ -154,6 +154,11 @@ pub const OPTIONS: &[Opt] = options! {
     Some(BreakReminder), "every" "Every, min" &["15", "30", "60"], 1;
     Some(Optimizer), "mode" "Mode" &["Low FPS only", "Always"], 1;
     Some(Optimizer), "below" "Low FPS is" &["30", "45", "60", "90"], 1;
+    Some(RuneCircle), "color" "Color" COLORS, 0;
+    Some(Comets), "color" "Color" COLORS, 6;
+    Some(Hearts), "color" "Color" COLORS, 9;
+    Some(Strike), "color" "Color" COLORS, 6;
+    Some(SpeedRing), "color" "Color" COLORS, 0;
     Some(Waypoint), "color" "New color" COLORS, 2;
     Some(Waypoint), "beam" "Beam" &["Off", "On"], 1;
 };

@@ -5,6 +5,7 @@ use crate::{
     anim,
     config::{BINDS, Config, ELEMENTS, MAX_PROFILES, Module, PRESETS},
     draw::Canvas,
+    effects,
     options::{self, OPTIONS, THEMES},
 };
 use horizon_mod_sdk::{
@@ -89,10 +90,18 @@ struct Area {
     w: f32,
     h: f32,
     target: Target,
+    /// Насколько строка проявилась при раскрытии.
+    alpha: f32,
 }
 
 #[derive(Default, Clone, Copy)]
 struct Panel {
+    /// Доля свёрнутости, 0 — развёрнуто.
+    rolled: f32,
+    /// Где нарисовано окно: догоняет `at` при перетаскивании.
+    soft: Option<(f32, f32)>,
+    /// Остаток плавной прокрутки, в строках.
+    lag: f32,
     /// None — на месте по умолчанию.
     at: Option<(f32, f32)>,
     closed: bool,
@@ -121,6 +130,16 @@ pub struct Menu {
     open_part: Vec<(Module, f32)>,
     /// Нарисованный курсор догоняет настоящий.
     soft: (f32, f32),
+    /// Въезд страницы, 0..1, и с какой стороны.
+    turn: f32,
+    side: f32,
+    /// Ползунок подсветки вкладок (номер вкладки, дробный).
+    tab: f32,
+    /// Что под курсором и как долго.
+    hover: Option<Target>,
+    hover_time: f32,
+    /// Волна от нажатия: точка и возраст.
+    ripple: Option<((f32, f32), f32)>,
 }
 
 fn inside(a: &Area, (x, y): (f32, f32)) -> bool {
@@ -176,14 +195,20 @@ fn column(w: f32) -> f32 {
 }
 
 impl Menu {
+    /// Видимость меню с учётом открытия и закрытия.
+    pub fn shown(&self) -> f32 {
+        1.0 - (1.0 - self.anim).powi(3)
+    }
+
     pub fn show(&mut self, w: f32, h: f32) {
         self.open = true;
+        self.turn = 0.0;
+        self.side = 0.0;
         self.cursor = (w / 2.0, h / 2.0);
         self.soft = self.cursor;
         self.last = None;
         self.drag = None;
         self.confirm = None;
-        self.anim = 0.0;
         self.profiles = Config::profiles();
         self.load_layout();
     }
@@ -211,11 +236,41 @@ impl Menu {
             let (x, y) = (p.next().unwrap_or(-1.0), p.next().unwrap_or(-1.0));
             panel.at = (x >= 0.0 && y >= 0.0).then_some((x, y));
             panel.closed = p.next() == Some(1.0);
+            panel.rolled = if panel.closed { 1.0 } else { 0.0 };
+            panel.soft = panel.at;
         }
     }
 
     pub fn age(&mut self, seconds: f32) {
-        self.anim = (self.anim + seconds * 5.0).min(1.0);
+        let step = seconds * 5.0;
+        self.anim = if self.open { (self.anim + step).min(1.0) } else { (self.anim - step).max(0.0) };
+        self.turn = (self.turn + seconds * 5.0).min(1.0);
+        let tab = PAGES.iter().position(|p| p.0 == self.page).unwrap_or(0) as f32;
+        self.tab = anim::toward(self.tab, tab, 18.0, seconds);
+        self.hover_time += seconds;
+        if let Some((_, age)) = &mut self.ripple {
+            *age += seconds;
+        }
+        if self.ripple.is_some_and(|r| r.1 > 0.3) {
+            self.ripple = None;
+        }
+        for panel in &mut self.panels {
+            let goal = if panel.closed { 1.0 } else { 0.0 };
+            panel.rolled = if panel.rolled < goal {
+                (panel.rolled + seconds * 5.0).min(goal)
+            } else {
+                (panel.rolled - seconds * 5.0).max(goal)
+            };
+            panel.lag = anim::toward(panel.lag, 0.0, 16.0, seconds);
+            if let (Some(at), Some(soft)) = (panel.at, panel.soft) {
+                panel.soft = Some((
+                    anim::toward(soft.0, at.0, 22.0, seconds),
+                    anim::toward(soft.1, at.1, 22.0, seconds),
+                ));
+            } else {
+                panel.soft = panel.at;
+            }
+        }
         for m in &self.expanded {
             if !self.open_part.iter().any(|p| p.0 == *m) {
                 self.open_part.push((*m, 0.0));
@@ -244,7 +299,7 @@ impl Menu {
         let col = column(w);
         let total = col * PANELS as f32 + GAP * (PANELS - 1) as f32;
         let default = (((w - total) / 2.0).floor() + i as f32 * (col + GAP), 8.0);
-        let (x, y) = self.panels[i].at.unwrap_or(default);
+        let (x, y) = self.panels[i].soft.or(self.panels[i].at).unwrap_or(default);
         (x.clamp(0.0, (w - col).max(0.0)), y.clamp(0.0, (h - BAR - HEADER - 8.0).max(0.0)))
     }
 
@@ -275,7 +330,8 @@ impl Menu {
     fn layout(&self, w: f32, h: f32) -> (Vec<Area>, Vec<(f32, f32, f32, f32)>) {
         let mut out = Vec::new();
         let mut back = Vec::new();
-        let mut add = |x, y, w, h, target| out.push(Area { x, y, w, h, target });
+        let mut part: Vec<(f32, f32, f32, f32, Target, f32)> = Vec::new();
+        let mut add = |x, y, w, h, target| out.push(Area { x, y, w, h, target, alpha: 1.0 });
         match self.page {
             Page::Gui => {
                 let col = column(w);
@@ -283,7 +339,7 @@ impl Menu {
                     let (x, y) = self.panel_at(i, w, h);
                     add(x, y, col, HEADER, Target::Header(i));
                     let panel = self.panels[i];
-                    if panel.closed {
+                    if panel.rolled >= 1.0 {
                         back.push((x, y, col, HEADER));
                         continue;
                     }
@@ -292,16 +348,28 @@ impl Menu {
                     let total: f32 = rows.iter().map(|r| r.1).sum();
                     let scrolls = total > room;
                     let room = if scrolls { room - 11.0 } else { room };
+                    // Сворачивание плавно уменьшает высоту.
+                    let open = 1.0 - panel.rolled * panel.rolled * (3.0 - 2.0 * panel.rolled);
+                    let room = room.min(total) * open;
                     let skip = panel.scroll.min(rows.len().saturating_sub(1));
                     let mut ry = y + HEADER;
                     for (target, height) in rows.into_iter().skip(skip) {
-                        if ry + height > y + HEADER + room {
+                        let left = y + HEADER + room - ry;
+                        if left < 2.0 {
+                            break;
+                        }
+                        if height > left {
+                            // Крайняя строка проявляется, пока окно растёт.
+                            if open < 1.0 {
+                                part.push((x, ry, col, height, target, left / height));
+                                ry += left;
+                            }
                             break;
                         }
                         add(x, ry, col, height, target);
                         ry += height;
                     }
-                    if scrolls {
+                    if scrolls && open >= 1.0 {
                         add(x, ry, col / 2.0, 11.0, Target::Scroll(i, -3));
                         add(x + col / 2.0, ry, col / 2.0, 11.0, Target::Scroll(i, 3));
                         ry += 11.0;
@@ -368,6 +436,7 @@ impl Menu {
         for (i, target) in buttons.enumerate() {
             add(x + i as f32 * step, h - BAR - 2.0, step - 3.0, BAR, target);
         }
+        out.extend(part.into_iter().map(|(x, y, w, h, target, alpha)| Area { x, y, w, h, target, alpha }));
         (out, back)
     }
 
@@ -380,6 +449,7 @@ impl Menu {
             w: bw,
             h: bh,
             target: Target::Element(i),
+            alpha: 1.0,
         }
     }
 
@@ -395,10 +465,22 @@ impl Menu {
     fn scroll(&mut self, panel: usize, by: i32) {
         let last = self.rows(panel).len().saturating_sub(4);
         let p = &mut self.panels[panel];
+        let before = p.scroll;
         p.scroll = p.scroll.saturating_add_signed(by as isize).min(last);
+        p.lag += p.scroll as f32 - before as f32;
     }
 
     /// Колесо: прокрутка окна под курсором.
+    /// Запоминает, что под курсором: для плавной подсветки и подсказки.
+    pub fn track(&mut self, cfg: &Config, w: f32, h: f32) {
+        let (areas, _) = self.areas(cfg, w, h);
+        let now = areas.iter().find(|a| inside(a, self.cursor)).map(|a| a.target);
+        if now != self.hover {
+            self.hover = now;
+            self.hover_time = 0.0;
+        }
+    }
+
     pub fn wheel(&mut self, amount: f32, w: f32, h: f32) {
         if self.page != Page::Gui {
             return;
@@ -447,6 +529,7 @@ impl Menu {
             return Click::None;
         };
         let confirm = self.confirm.take();
+        self.ripple = Some((cursor, 0.0));
         let report = |r: Result<String, String>| Click::Message(r.unwrap_or_else(|e| e));
         match a.target {
             Target::Header(i) => {
@@ -501,7 +584,9 @@ impl Menu {
             Target::Scroll(i, by) => self.scroll(i, by),
             Target::Page(page) => {
                 if self.page != page {
-                    self.anim = 0.0;
+                    let at = |p: Page| PAGES.iter().position(|n| n.0 == p).unwrap_or(0);
+                    self.side = if at(page) > at(self.page) { 1.0 } else { -1.0 };
+                    self.turn = 0.0;
                 }
                 self.page = page;
             }
@@ -550,20 +635,23 @@ impl Menu {
     }
 
     pub fn draw(&self, c: &mut Canvas, cfg: &Config, w: f32, h: f32) {
-        let ease = 1.0 - (1.0 - self.anim).powi(3);
-        let slide = ((1.0 - ease) * 18.0).floor();
+        // Открытие и закрытие целиком делает draw.rs, здесь — смена вкладок.
+        let ease = 1.0 - (1.0 - self.turn).powi(3);
+        let slide = 0.0;
+        let shift = (1.0 - ease) * 60.0 * self.side;
         let (areas, back) = self.areas(cfg, w, h);
         let hover = areas.iter().find(|a| inside(a, self.cursor));
         let (_, bg, _, ink) = cfg.theme();
         let accent = 0xFF00_0000 | c.accent;
-        let panel = bg | ((ease * 232.0) as u32) << 24;
+        let panel = bg | 232 << 24;
         let soft = ink | 0x2000_0000;
         let dim = ink | 0x9000_0000;
         // Текст поверх акцента: чёрный на светлом, белый на тёмном.
         let luma = ((c.accent >> 16 & 255) * 3 + (c.accent >> 8 & 255) * 6 + (c.accent & 255)) / 10;
         let on_accent = if luma > 140 { 0xFF10_1010 } else { 0xFFFF_FFFF };
 
-        c.fill(0.0, 0.0, w, h, ((ease * 110.0) as u32) << 24);
+        c.fill(0.0, 0.0, w, h, 110 << 24);
+        let page_mark = c.out.len();
         for (i, (x, y, bw, bh)) in back.iter().copied().enumerate() {
             rounded(c, x, y + slide, bw, bh, panel);
             let title = match self.page {
@@ -589,6 +677,11 @@ impl Menu {
         }
 
         for a in &areas {
+            // Нижняя панель со вкладками рисуется отдельно и не въезжает.
+            if matches!(a.target, Target::Page(_) | Target::AllOff | Target::Close) {
+                continue;
+            }
+            let mark = c.out.len();
             let over = hover.is_some_and(|o| o.x == a.x && o.y == a.y && o.target == a.target);
             let y = a.y + slide;
             let text = 0xFF00_0000 | ink;
@@ -617,7 +710,9 @@ impl Menu {
                         rounded(c, a.x + 2.0, y, width, a.h - 1.0, alpha << 24 | c.accent);
                     }
                     if over {
-                        c.fill(a.x + 2.0, y, a.w - 4.0, a.h - 1.0, soft);
+                        let k = (self.hover_time * 8.0).min(1.0);
+                        let glow = ink | ((k * 48.0) as u32) << 24;
+                        c.fill(a.x + 2.0, y, (a.w - 4.0) * k, a.h - 1.0, glow);
                     }
                     let color = if on { on_accent } else { dim };
                     c.text(a.x + 6.0, y + 2.0, &fit(m.title(), a.w - 16.0), color);
@@ -681,10 +776,8 @@ impl Menu {
                     let label = if by < 0 { "up" } else { "down" };
                     c.text(a.x + (a.w - render::text_width(label)) / 2.0, y + 2.0, label, dim);
                 }
-                Target::Page(p) => {
-                    let name = PAGES.iter().find(|n| n.0 == p).map_or("", |n| n.1);
-                    button(c, name, p == self.page);
-                }
+                // Нижняя панель рисуется после цикла.
+                Target::Page(_) | Target::AllOff | Target::Close => {}
                 Target::Theme(i) => {
                     let (name, bg, ac, fg) = THEMES[i];
                     let ac = if ac == 0 { options::rainbow(0.3) } else { ac };
@@ -710,19 +803,76 @@ impl Menu {
                 }
                 Target::ResetHud => button(c, "Reset HUD", false),
                 Target::ResetPanels => button(c, "Reset windows", false),
-                Target::AllOff => button(c, "Disable all", false),
-                Target::Close => button(c, "Close", false),
+            }
+            // Прокрутка догоняет плавно.
+            if self.page == Page::Gui
+                && !matches!(a.target, Target::Header(_) | Target::Scroll(..))
+            {
+                let col = column(w);
+                let lag = self
+                    .panels
+                    .iter()
+                    .enumerate()
+                    .find(|(i, _)| (self.panel_at(*i, w, h).0 - a.x).abs() < col / 2.0)
+                    .map_or(0.0, |(_, p)| p.lag);
+                c.fade(mark, a.alpha * (1.0 - lag.abs() * 0.15).max(0.3), 0.0, (lag * 3.0).clamp(-9.0, 9.0));
+            }
+        }
+        // Всё, что принадлежит странице, въезжает сбоку.
+        c.fade(page_mark, ease, shift, 0.0);
+
+        // Нижняя панель: подсветка переезжает между вкладками.
+        let tabs: Vec<&Area> = areas
+            .iter()
+            .filter(|a| matches!(a.target, Target::Page(_) | Target::AllOff | Target::Close))
+            .collect();
+        for a in &tabs {
+            rounded(c, a.x, a.y, a.w, a.h, panel);
+        }
+        if let (Some(first), Some(second)) = (tabs.first(), tabs.get(1)) {
+            let x = first.x + (second.x - first.x) * self.tab;
+            rounded(c, x, first.y, first.w, first.h, accent);
+        }
+        for a in &tabs {
+            let over = hover.is_some_and(|o| o.target == a.target);
+            let (name, active) = match a.target {
+                Target::Page(p) => (PAGES.iter().find(|n| n.0 == p).map_or("", |n| n.1), p == self.page),
+                Target::AllOff => ("Disable all", false),
+                _ => ("Close", false),
+            };
+            if over && !active {
+                rounded(c, a.x, a.y, a.w, a.h, ink | 0x4000_0000);
+            }
+            let label = fit(name, a.w - 4.0);
+            let color = if active { on_accent } else { 0xFF00_0000 | ink };
+            c.text(a.x + ((a.w - render::text_width(&label)) / 2.0).floor(), a.y + 4.0, &label, color);
+        }
+        // Волна от нажатия.
+        if let Some(((rx, ry), age)) = self.ripple {
+            let t = age / 0.3;
+            let r = 3.0 + t * 12.0;
+            let color = c.accent | (((1.0 - t) * 220.0) as u32) << 24;
+            let at = |i: i32| {
+                let (sin, cos) = (i as f32 * std::f32::consts::TAU / 16.0).sin_cos();
+                (rx + cos * r, ry + sin * r)
+            };
+            for i in 0..16 {
+                effects::line(c, at(i), at(i + 1), 1.5, color);
             }
         }
 
         // Подсказка к функции под курсором.
         if let Some(Target::Module(m)) = hover.map(|a| a.target) {
+            let mark = c.out.len();
             let about = m.about();
             let tw = render::text_width(about) + 10.0;
             let tx = (self.cursor.0 + 10.0).min(w - tw - 2.0);
             let ty = (self.cursor.1 + 12.0).min(h - 16.0);
             rounded(c, tx, ty, tw, 14.0, 0xFF00_0000 | bg);
             c.text(tx + 5.0, ty + 3.0, about, 0xFF00_0000 | ink);
+            // Чуть погодя после наведения.
+            let a = ((self.hover_time - 0.25) * 6.0).clamp(0.0, 1.0);
+            c.fade(mark, a, 0.0, (1.0 - a) * 4.0);
         }
 
         let (cx, cy) = self.soft;
