@@ -25,6 +25,8 @@ const SIZE: u32 = 303;
 const GAPS: u32 = 304;
 const ZOOM: u32 = 305;
 const FOV: u32 = 306;
+const VIEW: u32 = 307;
+const VIEWS: [&str; 3] = ["1st person", "F5 back", "F5 front"];
 const PLACE: u32 = 310;
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -64,6 +66,8 @@ pub struct Menu {
     page: Page,
     cursor: (f32, f32),
     last: Option<(f32, f32)>,
+    /// Положение камеры (F5): игра его модам не сообщает, считаем нажатия.
+    pub view: usize,
     /// Анимация появления, 0..1.
     anim: f32,
 }
@@ -190,7 +194,7 @@ impl Menu {
                 let ids: Vec<u32> = if self.page == Page::Configs {
                     (1..=SLOTS).flat_map(|n| [SAVE + n, LOAD + n]).collect()
                 } else {
-                    [THEME, ALPHA, CROSS, SIZE, GAPS, ZOOM, FOV]
+                    [THEME, ALPHA, CROSS, SIZE, GAPS, ZOOM, FOV, VIEW]
                         .into_iter()
                         .chain((0..MOVABLE.len() as u32).map(|i| PLACE + i))
                         .collect()
@@ -232,6 +236,10 @@ impl Menu {
                 cfg.toggle(m);
                 let state = if cfg.is_on(m) { "ON" } else { "OFF" };
                 Click::Message(format!("{} {state}", m.title()))
+            }
+            Some(Target::Option(VIEW)) => {
+                self.view = (self.view + 1) % VIEWS.len();
+                Click::None
             }
             Some(Target::Option(id)) => choose(cfg, id).map_or(Click::None, Click::Message),
             Some(Target::Page(page)) => {
@@ -303,7 +311,12 @@ impl Menu {
                 }
                 Target::Option(id) => {
                     rounded(c, a.x, ay, a.w, a.h, if over { ink | 0x5000_0000 } else { soft });
-                    c.text(a.x + 6.0, ay + 4.0, &option_label(cfg, id), ink);
+                    let label = if id == VIEW {
+                        format!("Camera: {}", VIEWS[self.view])
+                    } else {
+                        option_label(cfg, id)
+                    };
+                    c.text(a.x + 6.0, ay + 4.0, &label, ink);
                 }
                 _ => {
                     let (label, active) = match a.target {

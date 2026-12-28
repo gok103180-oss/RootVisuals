@@ -22,7 +22,7 @@ pub struct Extra {
 impl Extra {
     pub fn click(&mut self) {
         self.combo += 1;
-        self.combo_left = 1.0;
+        self.combo_left = 2.0;
     }
     /// Скорость атаки берётся по названию оружия (без учёта чар и эффектов).
     pub fn attack(&mut self, item: Option<&str>) {

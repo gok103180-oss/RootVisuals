@@ -12,7 +12,8 @@ use horizon_mod_sdk::{
     render::{self, Corner, FarTerrain, Minimap, Zoom},
 };
 
-const KEYS: [(&str, &str, &str); 3] = [
+const KEYS: [(&str, &str, &str); 4] = [
+    ("view", "RootVisuals: follow F5", "key.keyboard.f5"),
     ("menu", "RootVisuals: menu", "key.keyboard.right.shift"),
     ("zoom", "RootVisuals: zoom", "key.keyboard.c"),
     ("wp", "RootVisuals: waypoint", "key.keyboard.b"),
@@ -173,6 +174,7 @@ impl RootVisuals {
 
     fn key(&mut self, name: &str) {
         match name {
+            "view" => self.menu.view = (self.menu.view + 1) % 3,
             "menu" => {
                 let open = !self.menu.open;
                 self.set_menu(open);
@@ -293,7 +295,10 @@ impl Mod for RootVisuals {
         self.use_was_down = use_;
         if attacked && !self.menu.open {
             self.swing = 1.0;
-            self.extra.click();
+            // Комбо считает только криты: удары в падении.
+            if self.falling {
+                self.extra.click();
+            }
             if let Some(item) = input::held() {
                 self.extra.attack(Some(&item.id));
             } else {

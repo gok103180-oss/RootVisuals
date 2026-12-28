@@ -99,7 +99,13 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
     let fov = 2.0 * ((base.to_radians() / 2.0).tan() / zoom).atan().to_degrees();
     let camera = player.as_ref().map(|p| {
         let eye = [m.feet[0], m.feet[1] + m.eye, m.feet[2]];
-        Camera::new(eye, p.yaw, p.pitch, fov, w, h)
+        let wall = (m.menu.view == 2)
+            .then(|| game::raycast(4.0))
+            .flatten()
+            .map(|hit| {
+                ((hit.x - eye[0]).powi(2) + (hit.y - eye[1]).powi(2) + (hit.z - eye[2]).powi(2)).sqrt()
+            });
+        Camera::view(m.menu.view, eye, p.yaw, p.pitch, wall, fov, w, h)
     });
     screen(&mut c, m, w, h);
     m.extra.overlay(&mut c, |md| cfg.is_on(md), w, h);
@@ -202,8 +208,8 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
             m.extra.jumps, m.extra.deaths, m.extra.distance
         ));
     }
-    if cfg.is_on(Module::Combo) && m.extra.combo > 1 {
-        lines.push(format!("Combo x{}", m.extra.combo));
+    if cfg.is_on(Module::Combo) && m.extra.combo > 0 {
+        lines.push(format!("Crit x{}", m.extra.combo));
     }
     if cfg.is_on(Module::Time) {
         let s = m.session as u64;
@@ -271,7 +277,7 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
     }
 
     let (cx, cy) = ((w / 2.0).floor(), (h / 2.0).floor());
-    if cfg.is_on(Module::Crosshair) {
+    if cfg.is_on(Module::Crosshair) && m.menu.view == 0 {
         // После удара прицел расходится и плавно сжимается.
         let (s, g) = (cfg.size, cfg.gap + m.swing * m.swing * 4.0);
         if cfg.cross == "circle" || cfg.cross == "x" {

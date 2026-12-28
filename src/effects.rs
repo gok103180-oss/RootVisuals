@@ -156,7 +156,7 @@ impl Effects {
             for pair in self.trail.windows(2) {
                 let t = pair[1].1 / TRAIL_LIFE;
                 let color = white | (((1.0 - t) * 200.0) as u32) << 24;
-                let lift = |v: [f64; 3]| [v[0], v[1] + 0.1, v[2]];
+                let lift = |v: [f64; 3]| [v[0], v[1] + 0.02, v[2]];
                 if let Some((a, b)) = camera.segment(lift(pair[0].0), lift(pair[1].0)) {
                     line(c, a, b, 2.0, color);
                 }
@@ -172,6 +172,8 @@ pub struct Camera {
     forward: [f64; 3],
     scale: f64,
     centre: (f64, f64),
+    /// Где на экране модель игрока (x0, y0, x1, y1, глубина) в режиме F5.
+    mask: Option<(f32, f32, f32, f32, f64)>,
 }
 
 impl Camera {
@@ -186,7 +188,46 @@ impl Camera {
             // FOV в Minecraft вертикальный.
             scale: f64::from(h) / 2.0 / (f64::from(fov).to_radians() / 2.0).tan(),
             centre: (f64::from(w) / 2.0, f64::from(h) / 2.0),
+            mask: None,
         }
+    }
+    /// Камера с учётом F5: в 4 блоках за спиной или перед лицом.
+    pub fn view(
+        view: usize,
+        eye: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+        wall: Option<f64>,
+        fov: f32,
+        w: f32,
+        h: f32,
+    ) -> Camera {
+        if view == 0 {
+            return Camera::new(eye, yaw, pitch, fov, w, h);
+        }
+        let look = Camera::new(eye, yaw, pitch, fov, w, h).forward;
+        let (distance, yaw, pitch) = if view == 1 {
+            (-4.0, yaw, pitch)
+        } else {
+            (wall.map_or(4.0, |d| (d - 0.2).clamp(0.3, 4.0)), yaw + 180.0, -pitch)
+        };
+        let at = std::array::from_fn(|i| eye[i] + look[i] * distance);
+        let mut camera = Camera::new(at, yaw, pitch, fov, w, h);
+        // Прямоугольник вокруг модели: то, что за ней, не рисуем.
+        let feet = [eye[0], eye[1] - EYE, eye[2]];
+        let head = [eye[0], eye[1] + 0.25, eye[2]];
+        if let (Some(low), Some(high)) = (camera.project(feet), camera.project(head)) {
+            let depth = camera.depth(eye);
+            let half = (0.32 / depth * camera.scale) as f32;
+            camera.mask = Some((
+                low.0.min(high.0) - half,
+                high.1.min(low.1),
+                low.0.max(high.0) + half,
+                high.1.max(low.1),
+                depth,
+            ));
+        }
+        camera
     }
     fn depth(&self, p: [f64; 3]) -> f64 {
         (0..3).map(|i| self.forward[i] * (p[i] - self.eye[i])).sum()
@@ -204,7 +245,15 @@ impl Camera {
         };
         let a2 = if da < NEAR { cut(a, b, da, db) } else { a };
         let b2 = if db < NEAR { cut(b, a, db, da) } else { b };
-        Some((self.project(a2)?, self.project(b2)?))
+        let (p, q) = (self.project(a2)?, self.project(b2)?);
+        if let Some((x0, y0, x1, y1, depth)) = self.mask {
+            let (x, y) = ((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0);
+            let behind = (self.depth(a2) + self.depth(b2)) / 2.0 > depth - 0.3;
+            if behind && x > x0 && x < x1 && y > y0 && y < y1 {
+                return None;
+            }
+        }
+        Some((p, q))
     }
     pub fn project(&self, point: [f64; 3]) -> Option<(f32, f32)> {
         let d = [

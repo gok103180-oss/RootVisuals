@@ -47,7 +47,7 @@ modules! {
         Chunk "chunk" "Chunk" "Координаты чанка",
         Nether "nether" "Nether XZ" "Пересчёт Ада",
         Stats "stats" "Stats" "Прыжки, смерти, путь",
-        Combo "combo" "Click Combo" "Серия кликов",
+        Combo "combo" "Crit Combo" "Серия критов",
     }
     "COMBAT": {
         Crosshair "crosshair" "Crosshair" "Свой прицел",
