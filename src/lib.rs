@@ -8,6 +8,7 @@ mod extra;
 mod features;
 mod menu;
 mod options;
+mod visuals;
 mod waypoints;
 
 use config::{Config, Module};
@@ -109,9 +110,11 @@ pub struct RootVisuals {
 }
 
 /// Что оптимизатор убирает с экрана.
-const HEAVY: [Module; 10] = [
+const HEAVY: [Module; 17] = [
     Module::Rain, Module::Sakura, Module::Bubbles, Module::WorldParticles, Module::Fireflies,
     Module::Stars, Module::Matrix, Module::Aurora, Module::Afterimage, Module::Vignette,
+    Module::Grid, Module::Embers, Module::Leaves, Module::Grain, Module::Frost,
+    Module::Scanlines, Module::Warp,
 ];
 
 impl RootVisuals {

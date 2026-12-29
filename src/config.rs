@@ -58,6 +58,20 @@ modules! {
         Comets "comets" "Comets" "Две кометы вокруг тебя",
         Hearts "hearts" "Hearts" "Сердечки вверх",
         Confetti "confetti" "Confetti" "Салют после падения",
+        Crown "crown" "Crown" "Корона (F5)",
+        Horns "horns" "Horns" "Рожки (F5)",
+        Tail "tail" "Tail" "Хвост (F5)",
+        Cape "cape" "Cape" "Плащ, развевается (F5)",
+        BackSwords "swords" "Back Swords" "Мечи за спиной (F5)",
+        StarCrown "starcrown" "Star Crown" "Звёзды вокруг головы (F5)",
+        Saturn "saturn" "Saturn Ring" "Кольцо Сатурна",
+        Shield "shield" "Shield" "Сфера-щит",
+        Pillar "pillar" "Light Pillar" "Столбы света вокруг",
+        Tornado "tornado" "Tornado" "Вихрь вокруг тебя",
+        Pentagram "pentagram" "Pentagram" "Звезда под ногами",
+        Sonar "sonar" "Sonar" "Волны от ног",
+        Shadow "shadow" "Soft Shadow" "Тень под ногами",
+        Sparks "sparks" "Run Sparks" "Искры на бегу",
     }
     "WORLD": {
         BlockOverlay "overlay" "BlockOverlay" "Подсветка блока",
@@ -78,6 +92,12 @@ modules! {
         AimPoint "aim" "Aim Point" "Точка, куда смотришь",
         ReachCircle "reachring" "Reach Circle" "Круг дистанции удара",
         Strike "strike" "Strike" "Молния там, куда бьёшь",
+        Butterflies "butterflies" "Butterflies" "Бабочки",
+        Grid "grid" "Ground Grid" "Сетка на уровне ног",
+        Lanterns "lanterns" "Lanterns" "Летающие фонарики",
+        Embers "embers" "Embers" "Угольки вверх",
+        Leaves "leaves" "Leaves" "Листопад",
+        CompassRing "compassring" "Compass Ring" "Стороны света вокруг",
     }
     "SCREEN": {
         Damage "damage" "Damage FX" "Вспышка урона",
@@ -93,6 +113,16 @@ modules! {
         Matrix "matrix" "Matrix" "Цифровой дождь по краям",
         RainbowBorder "border_rgb" "RGB Border" "Радужная рамка",
         SpeedRing "speedring" "Speed Ring" "Кольцо скорости у прицела",
+        Meteors "meteors" "Meteors" "Метеоры вверху экрана",
+        Fireworks "fireworks" "Fireworks" "Салюты вверху экрана",
+        Scanlines "scanlines" "Scanlines" "Линии старого монитора",
+        Frost "frost" "Frost" "Иней по краям",
+        Grain "grain" "Film Grain" "Киношное зерно",
+        ScreenDrops "drops" "Screen Drops" "Капли на экране",
+        Corners "corners" "Corners" "Уголки экрана",
+        Warp "warp" "Warp Stars" "Звёздный варп по краям",
+        Waves "waves" "Waves" "Волны снизу",
+        Equalizer "equalizer" "Equalizer" "Эквалайзер над хотбаром",
     }
     "HUD": {
         Watermark "watermark" "Watermark" "Название в углу",
@@ -167,7 +197,7 @@ pub const BINDS: u8 = 8;
 
 #[derive(Clone, Debug)]
 pub struct Config {
-    on: u128,
+    on: [bool; Module::ALL.len()],
     pub name: String,
     pub nick: String,
     /// Значения OPTIONS по порядку.
@@ -184,7 +214,7 @@ impl Default for Config {
     /// Все функции выключены.
     fn default() -> Self {
         Config {
-            on: 0,
+            on: [false; Module::ALL.len()],
             name: "RootVisuals".into(),
             nick: String::new(),
             opts: std::array::from_fn(|i| OPTIONS[i].default),
@@ -227,25 +257,28 @@ impl Config {
     pub fn reveal(&mut self, hidden: &[Module]) {
         for m in Module::ALL {
             if self.level(*m) > 0.0 {
-                self.on |= 1 << *m as u32;
+                self.on[*m as usize] = true;
             }
         }
         for m in hidden {
-            self.on &= !(1 << *m as u32);
+            self.on[*m as usize] = false;
         }
     }
     pub fn is_on(&self, m: Module) -> bool {
-        self.on & (1 << m as u32) != 0
+        self.on[m as usize]
     }
     pub fn toggle(&mut self, m: Module) {
-        self.on ^= 1 << m as u32;
+        self.on[m as usize] ^= true;
     }
     pub fn disable_all(&mut self) {
-        self.on = 0;
+        self.on = [false; Module::ALL.len()];
     }
     /// Включает ровно функции набора, настройки не трогает.
     pub fn preset(&mut self, i: usize) {
-        self.on = PRESETS[i].1.iter().fold(0, |bits, m| bits | 1 << *m as u32);
+        self.disable_all();
+        for m in PRESETS[i].1 {
+            self.on[*m as usize] = true;
+        }
     }
 
     pub fn find(module: Option<Module>, key: &str) -> Option<usize> {
@@ -308,7 +341,7 @@ impl Config {
         match key {
             "on" => {
                 let m = Module::parse(value)?;
-                self.on |= 1 << m as u32;
+                self.on[m as usize] = true;
             }
             "name" => self.name = value.into(),
             "nick" => self.nick = value.into(),

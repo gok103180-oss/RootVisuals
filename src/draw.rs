@@ -3,7 +3,7 @@ use crate::{
     RootVisuals,
     config::{Config, ELEMENTS, Module},
     effects::{self, Camera, EYE},
-    features, menu, options, waypoints,
+    features, menu, options, visuals, waypoints,
 };
 use horizon_mod_sdk::{
     game, input,
@@ -198,6 +198,7 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         Camera::view(m.menu.view, eye, p.yaw, p.pitch, wall, fov, w, h)
     });
     screen(&mut c, m, cfg, w, h);
+    visuals::screen(&mut c, cfg, m.speed, m.session, w, h);
     m.extra.overlay(&mut c, |md| cfg.is_on(md), cfg.opt(Module::Cinema, "height"), w, h);
     m.effects.draw(&mut c, cfg, camera.as_ref(), w, h);
     let mark = c.out.len();
@@ -262,6 +263,8 @@ pub fn hud(m: &RootVisuals) -> Vec<Shape> {
         features::ground(&mut c, cfg, camera, at, p.yaw, aim, &m.crumbs, time);
         features::weather(&mut c, cfg, camera, at, time);
         features::magic(&mut c, cfg, camera, at, time);
+        visuals::body(&mut c, cfg, camera, at, m.eye, p.yaw, m.menu.view != 0, m.speed, time);
+        visuals::world(&mut c, cfg, camera, at, time);
         if cfg.is_on(Module::Confetti)
             && let Some((from, age)) = m.confetti
         {

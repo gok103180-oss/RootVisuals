@@ -84,11 +84,14 @@ fn synthwave(d: vec3<f32>, t: f32) -> vec3<f32> {
     var color = mix(vec3<f32>(0.95, 0.25, 0.55), vec3<f32>(0.22, 0.05, 0.38), smoothstep(0.0, 0.25, up));
     color = mix(color, vec3<f32>(0.03, 0.01, 0.12), smoothstep(0.25, 0.8, up));
     // A striped sun low in the south.
-    let toward = normalize(vec3<f32>(0.0, 0.2, 1.0));
-    let dist = length(d - toward);
+    let toward = vec3<f32>(d.x, d.y - 0.196, d.z - 0.981);
+    let dist = length(toward);
     let disc = 1.0 - smoothstep(0.2, 0.21, dist);
-    let low = (toward.y - d.y) / 0.21;
-    let stripe = select(1.0, step(0.35, fract(low * 6.0 - t * 0.15)), low > 0.0);
+    let low = (0.196 - d.y) / 0.21;
+    var stripe = 1.0;
+    if low > 0.0 && fract(low * 6.0 - t * 0.15) < 0.35 {
+        stripe = 0.0;
+    }
     let sun_color = mix(vec3<f32>(1.0, 0.92, 0.3), vec3<f32>(1.0, 0.2, 0.5), clamp(low * 0.5 + 0.5, 0.0, 1.0));
     color = mix(color, sun_color, disc * stripe);
     color += vec3<f32>(1.0, 0.3, 0.6) * exp(-dist * 7.0) * 0.35;
