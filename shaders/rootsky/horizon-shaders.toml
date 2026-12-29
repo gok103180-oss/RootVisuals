@@ -1,0 +1,60 @@
+schema = 1
+id = "rootsky"
+name = "RootSky"
+version = "1.0.0"
+api = "0.1"
+description = "RootVisuals skyboxes: galaxy, aurora, synthwave, sunset, nebula and a tinted sky."
+authors = ["RootVisuals"]
+
+[sky]
+file = "sky.wgsl"
+name = "RootSky"
+
+[[options]]
+id = "style"
+name = "Sky"
+type = "choice"
+values = ["galaxy", "aurora", "synthwave", "sunset", "nebula", "tint"]
+default = "galaxy"
+
+[[options]]
+id = "brightness"
+name = "Brightness"
+type = "float"
+default = 1.0
+min = 0.3
+max = 1.8
+step = 0.1
+
+[[options]]
+id = "speed"
+name = "Animation speed"
+type = "float"
+default = 1.0
+min = 0.0
+max = 3.0
+step = 0.25
+
+[[options]]
+id = "stars"
+name = "Stars"
+type = "float"
+default = 1.0
+min = 0.0
+max = 2.0
+step = 0.25
+
+[[options]]
+id = "hue"
+name = "Hue shift"
+type = "float"
+default = 0.0
+min = 0.0
+max = 1.0
+step = 0.05
+
+[[options]]
+id = "follow_day"
+name = "Darker at night"
+type = "bool"
+default = false

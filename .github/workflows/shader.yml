@@ -1,0 +1,28 @@
+name: shader
+
+on:
+  push:
+    paths: ["shaders/**", ".github/workflows/shader.yml"]
+  workflow_dispatch:
+
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: starling-client/starling
+          ref: v0.7.8
+          path: starling
+      - name: Check and pack
+        run: |
+          cp -r shaders/rootsky "$RUNNER_TEMP/rootsky"
+          cd starling
+          cargo run -p horizon-shader-api --bin horizon-shader -- check "$RUNNER_TEMP/rootsky"
+          cargo run -p horizon-shader-api --bin horizon-shader -- pack "$RUNNER_TEMP/rootsky"
+          ls "$RUNNER_TEMP"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rootsky
+          path: ${{ runner.temp }}/rootsky-*.hshader
